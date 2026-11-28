@@ -1,0 +1,63 @@
+# Accords IA, version 100 % iPad : installation
+
+Cette application fonctionne entièrement dans l'iPad : vos accords, l'index de recherche et l'IA y restent.
+Elle est gratuite, sans abonnement, et n'a jamais besoin d'être réinstallée.
+
+## Ce qu'il faut savoir avant de commencer
+
+- **iPad :** iPadOS 26 ou plus récent, avec Safari. L'IA utilise WebGPU, apparu dans cette version.
+- **Hébergement :** il sert uniquement à mettre à disposition le *code* de l'appli, jamais vos accords.
+  On utilise GitHub Pages, qui est gratuit.
+- **Téléchargements :** la première fois, l'appli télécharge sa bibliothèque PDF (environ 1 Mo) et, si vous activez l'IA,
+  le modèle (environ 1 Go, à faire en Wi-Fi). Ensuite, elle fonctionne même hors ligne.
+- **Confidentialité :** un verrou technique (la ligne « Content-Security-Policy » en haut de `index.html`) interdit à
+  la page de se connecter à tout autre serveur que ceux qui fournissent le code et le modèle. Aucun accord ne peut donc
+  être envoyé à l'extérieur.
+
+## 1. Mettre l'appli en ligne (une fois, environ 10 minutes, depuis l'iPad)
+
+1. Dans l'app **Fichiers**, touchez `accords-ipad.zip` pour le décompresser.
+2. Dans Safari, créez un compte gratuit sur **https://github.com**.
+3. Touchez **+ → New repository**. Donnez-lui un nom, par exemple `accords-ia`, laissez-le **Public** et cochez « Add a README file ».
+   Touchez **Create repository**.
+   *(Le code de l'appli sera visible publiquement, mais il ne contient aucune donnée. Vos accords ne sont jamais mis sur GitHub.)*
+4. Dans le dépôt, touchez **Add file → Upload files**, puis sélectionnez les 6 fichiers du dossier décompressé :
+   `index.html`, `sw.js`, `manifest.webmanifest`, `icon-192.png`, `icon-512.png` et `apple-touch-icon.png`.
+   Touchez **Commit changes**.
+5. Allez dans **Settings → Pages**. Sous « Branch », choisissez **main** et **/(root)**, puis **Save**.
+6. Patientez 1 à 2 minutes. L'adresse de votre appli s'affiche en haut de la page, par exemple
+   `https://votre-nom.github.io/accords-ia/`.
+
+## 2. Installer l'appli sur l'iPad
+
+1. Ouvrez cette adresse dans **Safari**.
+2. Touchez **Partager → Sur l'écran d'accueil**, en gardant « Ouvrir comme app web » activé.
+3. **Important :** ouvrez ensuite l'appli **depuis son icône**, et importez vos accords à partir de là.
+   L'appli installée a son propre espace de stockage, séparé de celui de Safari.
+
+## 3. Utiliser l'appli
+
+- **Onglet Accords → Importer des accords** : sélectionnez vos PDF, Word (.docx) ou .txt dans Fichiers. Vous pouvez en
+  choisir plusieurs à la fois. Un fichier déjà importé est ignoré ; s'il a été modifié, il est remplacé.
+  - *Astuce :* si vous nommez les fichiers `AAAA-MM-JJ Titre.pdf`, la date sera fiable.
+  - Les PDF scannés (des images sans texte) sont signalés. Il faut les passer par un outil d'OCR avant de les importer.
+- **Mode Extraits** : instantané et sans IA. Il affiche les passages concernés avec les mots-clés surlignés.
+  Touchez un passage pour le lire en entier et ouvrir le document à la bonne page.
+- **Mode Synthèse IA** : une réponse courte, rédigée à partir des 5 passages les plus pertinents, avec des références [S1], [S2]…
+  Activez l'IA dans **IA & réglages** : le premier téléchargement prend quelques minutes, puis le chargement se fait en quelques secondes.
+  - Commencez avec le modèle **Qwen 2.5 – 1,5 milliard**. Si tout va bien, essayez le modèle 3 milliards, plus fin.
+    S'il plante, revenez au plus léger : un iPad Pro M2 de 8 Go est à la limite pour ce modèle.
+
+## Limites à connaître
+
+- L'IA de l'iPad est **petite**. Elle synthétise correctement des règles simples, mais elle n'est pas fiable pour un
+  raisonnement juridique complexe. **Vérifiez toujours les passages cités.**
+- Si l'iPad manque d'espace, iPadOS peut effacer les données de l'appli. Gardez vos accords d'origine dans Fichiers
+  pour pouvoir les réimporter.
+- Pour mettre l'appli à jour, remplacez `index.html` sur GitHub. L'iPad récupère la nouvelle version à la prochaine
+  ouverture avec Internet. Vos accords sont conservés.
+
+## Enrichir la recherche
+
+Dans `index.html`, la liste `SYNONYMES` associe des mots de question à des mots à chercher en plus
+(RTT, mutuelle, astreinte…). Ajoutez-y les noms de vos primes et vos sigles internes.
