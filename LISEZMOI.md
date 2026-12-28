@@ -53,6 +53,9 @@ Elle est gratuite, sans abonnement, et n'a jamais besoin d'être réinstallée.
   - Avant de vous solliciter, l'appli vérifie chaque mot. Un mot inconnu est corrigé si une lettre ressemblante, un accent ou un
     espace manquant donne un mot français qui convient à la phrase. En cas de doute, un second lecteur relit l'image. Un nombre
     n'est jamais corrigé automatiquement. **Revoir** montre ce qui a été modifié.
+  - Une page bien lue n'est jamais relue. La lecture est enregistrée au fur et à mesure et reprend où elle s'est arrêtée.
+    **Revoir les lignes douteuses à l'image** ne relit que ces lignes, pas les pages.
+  - Une ligne sans mot reconnaissable (tampon, signature, tache) est mise de côté. **Voir**, sous l'accord, permet de la corriger.
   - **Trancher les mots répétés** : un sigle ou un nom validé une fois est accepté dans tous les accords. Une correction aussi.
   - **Corriger les fragments douteux** affiche l'image de chaque ligne mal lue, avec son texte à corriger dessous. **Corriger toute la
     page** affiche la page à côté de son texte. Les corrections restent dans l'appli : elles sont perdues si l'accord est supprimé.
