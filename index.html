@@ -1027,7 +1027,7 @@ async function readPage(reader, page){
 }
 /* ------------------------------------------------------------ correction des fragments mal lus
    Une page lue garde ses lignes (texte, fiabilité, position) tant que certaines sont douteuses :
-   l = {t: texte, c: fiabilité, m: fiabilité du caractère le plus faible, a/z: mot le plus faible, x, y, w, h, r: rangée, s: 1 corrigée ou validée, 2 à ignorer, 4 illisible, mise de côté}
+   l = {t: texte, c: fiabilité, m: fiabilité du caractère le plus faible, a/z: mot le plus faible, x, y, w, h, r: rangée, s: 1 corrigée ou validée, 2 à ignorer, 4 illisible, mise de côté, 5 paraphe ou signature, hors du texte}
    geo = rotations à appliquer à la page pour retrouver ces positions. */
 const isDoubtful = l => !l.s && (l.c < 90 || l.m < 70);
 const composeText = ls => {
@@ -1035,11 +1035,11 @@ const composeText = ls => {
   for (const l of ls) if (l.s === 1 || l.s === 3 || ((!l.s || l.s === 4) && l.c >= 50)) rows.set(l.r, [...(rows.get(l.r) || []), l.t]);
   return tidy([...rows].sort((a, b) => a[0] - b[0]).map(r => r[1].join(" ")).join("\n"));
 };
-const pageConf = ls => { const k = ls.filter(l => l.t && l.s !== 2 && ((l.s && l.s !== 4) || l.c >= 50)), n = k.reduce((a, l) => a + l.t.length, 0); return Math.round(k.reduce((a, l) => a + (l.s === 1 ? 100 : l.c) * l.t.length, 0) / (n || 1)); };
+const pageConf = ls => { const k = ls.filter(l => l.t && l.s !== 2 && l.s !== 5 && ((l.s && l.s !== 4) || l.c >= 50)), n = k.reduce((a, l) => a + l.t.length, 0); return Math.round(k.reduce((a, l) => a + (l.s === 1 ? 100 : l.c) * l.t.length, 0) / (n || 1)); };
 const doubts = d => Object.entries(d.ocr || {}).map(([n, o]) => [+n, (o.l || []).filter(isDoubtful).length]).filter(x => x[1]);
 const autoFixed = d => Object.entries(d.ocr || {}).map(([n, o]) => [+n, (o.l || []).filter(l => l.s === 3 && l.o).length]).filter(x => x[1]);
-const setAside = d => Object.entries(d.ocr || {}).map(([n, o]) => [+n, (o.l || []).filter(l => l.s === 4).length]).filter(x => x[1]);
-const worthKeeping = ls => ls.some(l => isDoubtful(l) || l.s === 4 || (l.s === 3 && l.o));   // lignes encore utiles à l'écran de correction
+const setAside = d => Object.entries(d.ocr || {}).map(([n, o]) => [+n, (o.l || []).filter(l => l.s >= 4).length]).filter(x => x[1]);
+const worthKeeping = ls => ls.some(l => isDoubtful(l) || l.s >= 4 || (l.s === 3 && l.o));   // lignes encore utiles à l'écran de correction
 const sum = a => a.reduce((t, x) => t + x[1], 0);
 const doubtCount = d => doubts(d).reduce((a, x) => a + x[1], 0);
 async function putDoc(d){ IDX.docs.set(d.id, d); const t = tx(["docs"], "readwrite"); t.objectStore("docs").put(d); await done(t); }
@@ -1053,7 +1053,7 @@ async function openFixer(ids, page = 0, whole = false, auto = false){
   const d = IDX.docs.get(id), blob = await reqP(tx(["files"]).objectStore("files").get(id)), o = await openPdf(await blob.arrayBuffer());
   if (turn !== fixTurn) return o.task.destroy();
   fixer = {id, next, dirty: false, whole, auto, page: page || pagesFor(auto)(d)[0]?.[0] || 1, ...o};
-  $("#sheet").classList.add("wide"); $("#sh-t").textContent = (auto === ASIDE ? "Lignes illisibles : " : auto ? "Corrections automatiques : " : "Corriger : ") + d.title; $("#sh-b").style.whiteSpace = "normal"; openSheet();
+  $("#sheet").classList.add("wide"); $("#sh-t").textContent = (auto === ASIDE ? "Mis de côté : " : auto ? "Corrections automatiques : " : "Corriger : ") + d.title; $("#sh-b").style.whiteSpace = "normal"; openSheet();
   await drawFixer();
 }
 // Enregistre les corrections dans l'index de recherche
@@ -1095,7 +1095,7 @@ async function drawFixer(){
     box.innerHTML = `<div class="note">Corrigez le texte à droite, puis enregistrez la page.</div><div class="pagefix"><div class="pgimg"></div><textarea spellcheck="true"></textarea></div>`;
     box.querySelector(".pgimg").append(cv); box.querySelector("textarea").value = text; ready(); return;
   }
-  const ls = (o?.l || []).map((l, i) => ({...l, i})).filter(l => f.auto === ASIDE ? l.s === 4 : f.auto ? l.s === 3 && l.o : isDoubtful(l)).sort((a, b) => a.r - b.r || a.x - b.x);
+  const ls = (o?.l || []).map((l, i) => ({...l, i})).filter(l => f.auto === ASIDE ? l.s >= 4 : f.auto ? l.s === 3 && l.o : isDoubtful(l)).sort((a, b) => a.r - b.r || a.x - b.x);
   box.innerHTML = ls.length ? `<div class="note">L'image vient de l'accord, le texte dessous est ce que l'appli a lu. Corrigez-le, puis appuyez sur Entrée pour passer au suivant.</div>`
     : `<div class="note">Aucun fragment douteux sur cette page.</div>`;
   for (const l of ls){
@@ -1146,7 +1146,7 @@ async function settleFragment(el, state){
    3. S'il reste un doute, un second lecteur relit l'image de la ligne.
    Les chiffres d'un nombre ne sont jamais modifiés : un nombre mal lu est toujours soumis à l'utilisateur.
    État s = 3 : ligne confirmée ou corrigée automatiquement ; o = texte d'avant ; q = mots restés douteux. */
-const SWEEP = 3;  // version de la révision du texte faite à l'ouverture
+const SWEEP = 4;  // version de la révision du texte faite à l'ouverture
 const PASS = 2;   // version de la contre-lecture : les fragments traités par une version antérieure sont revus
 const lig = w => w.toLowerCase().replace(/œ/g, "oe").replace(/æ/g, "ae").replace(/’/g, "'");
 const bareOf = w => norm(lig(w));
@@ -1356,14 +1356,31 @@ function confOf(l){
   return (a, z) => a < l.z && z > l.a ? l.m / 100 : l.c >= 90 ? .9 : .75;
 }
 const never = () => false;
+// Case de tableau : d'autres textes bien lus sur la même rangée. Une croix ou un sigle isolé y a un sens
+const isCell = (l, ls) => { const m = ls.filter(x => x !== l && x.r === l.r && !x.s && !isDoubtful(x) && x.c >= 90 && x.t.length < 40); return m.length > 1 || m.some(x => x.t.length > 2 && !/^\W*\d+\W*$/.test(x.t)); };
 // Ligne sans mots reconnaissables (tampon, signature, parasites) : inutile de la soumettre. Une ligne avec un nombre reste à vérifier
-function isNoise(l, D){
-  if (/\d/.test(l.t)) return false;
+function isNoise(l, D, ls = []){
+  if (/\d/.test(l.t) || (l.t.length < 13 && isCell(l, ls))) return false;
   const ws = l.t.match(/\p{L}+/gu) || [], size = ws.reduce((a, w) => a + w.length, 0); if (size < 4) return l.c < 90;
-  const good = ws.filter(w => w.length > 2 && !(l.q || []).includes(w) && (known(w, D) || (l.c >= 85 && /^\p{Lu}{2,6}$/u.test(w)) || D.names?.has(lig(w)) || (LM.uni.get(lig(w)) || 0) > 4)).reduce((a, w) => a + w.length, 0);
+  const good = ws.filter(w => w.length > 2 && (l.c >= 88 || !(l.q || []).includes(w)) && (known(w, D) || (l.c >= 85 && /^\p{Lu}{2,6}$/u.test(w)) || D.names?.has(lig(w)) || (LM.uni.get(lig(w)) || 0) > 4)).reduce((a, w) => a + w.length, 0);
   return good < .4 * size;
 }
-const putAside = (ls, D) => { let n = 0; for (const l of ls) if (isDoubtful(l) && isNoise(l, D)){ l.s = 4; n++; } return n; };
+// Paraphes et signatures : tracé court, sans mot français, dans une marge, sous le texte, après « Fait à… » ou d'une taille anormale
+function findInk(ls, D){
+  const print = ls.filter(l => !isDoubtful(l) && l.s !== 4 && l.s !== 5 && l.t.length >= 15), mid = (a, f) => a.map(f).sort((x, y) => x - y)[a.length >> 1];
+  const H = print.length ? mid(print, l => l.h) : 0, x0 = Math.min(...print.map(l => l.x)), x1 = Math.max(...print.map(l => l.x + l.w)), y1 = Math.max(...print.map(l => l.y + l.h));
+  const signed = ls.find(l => /^\W*Fait\b.{0,40}(\ble\b|\d)/i.test(l.t) || /^\W*(Pour (la|le|les|l'|l’)\b.{0,60}:?|Signatures?\b.*|Lu et approuvé.*)$/i.test(l.t) && l.t.length < 70)?.y ?? Infinity;
+  return ls.filter(l => {
+    if (l.s === 1 || l.s === 2 || l.s === 5 || isCell(l, ls)) return false;
+    const ws = l.t.match(/\p{L}+/gu) || [], signs = (l.t.match(/[\p{L}\d]/gu) || []).length, real = ws.filter(w => w.length > 3 && known(w, D) && logP(lig(w), D) > -13).length;
+    if (signs > 24 || real > 1 || /\d{3}|\d[.,:/hH]\d|\d ?[%€]/.test(l.t)) return false;   // montant, date, heure : jamais écartés
+    const number = /^\W*\d+\W*$/.test(l.t), out = print.length > 2 && (l.y > y1 - H * .3 || l.x > x1 - H * .5 || l.x + l.w < x0 + H * .5), after = l.y > signed + H * .5, big = H && l.h > 1.7 * H;
+    if (!isDoubtful(l) && l.s !== 4) return big && (out || after) && signs <= 3 && !/\d/.test(l.t);   // une grande lettre isolée, lue avec assurance
+    if (real || number) return big && (out || after) && l.c < 80;
+    return (big && l.c < (signs <= 3 ? 95 : 85)) || ((out || after) && l.c < 85 && signs <= 10) || (l.c < 75 && signs <= 6 && !/\d/.test(l.t));
+  });
+}
+const putAside = (ls, D) => { let n = 0; for (const l of findInk(ls, D)){ if (!l.s) n++; l.s = 5; } for (const l of ls) if (isDoubtful(l) && isNoise(l, D, ls)){ l.s = 4; n++; } return n; };
 function applyResult(l, r, sure){
   if (r.t !== l.t){ l.o ??= l.t; l.t = r.t; }
   delete l.q; l.a = l.z = 0;
@@ -1373,7 +1390,8 @@ function applyResult(l, r, sure){
 async function verifyLines(best, img, only){
   if (!best.l?.length) return;
   let D; try{ D = await prepareWords(); }catch(e){ console.warn(e); return; }
-  const ls = best.l; for (const l of ls) if (!l.s){ const t = tidy(l.t); if (t !== l.t){ l.t = t; delete l.pc; delete l.alt; } }
+  const ls = best.l; for (const l of findInk(ls, D)){ l.s = 5; delete l.o; }   // inutile de les faire relire
+  for (const l of ls) if (!l.s){ const t = tidy(l.t); if (t !== l.t){ l.t = t; delete l.pc; delete l.alt; } }
   for (const [i, l] of ls.entries()){
     if (l.s || (only && !only(l))) continue;
     const conf = confOf(l), info = {conf, alt: l.alt, seen: never, before: ls[i - 1]?.t, after: ls[i + 1]?.t};
@@ -1402,7 +1420,7 @@ async function verifyLines(best, img, only){
 function sweepDoc(d, D, word){
   let hit = 0; const ocr = {...d.ocr};
   for (const [n, o] of Object.entries(ocr)){
-    if (!o.l?.some(isDoubtful)) continue;
+    if (!o.l?.some(l => isDoubtful(l) || l.s === 4)) continue;
     const seen = !word && (o.p || 0) >= PASS;   // déjà contre-lue : seul le tri des lignes illisibles reste à faire
     const l = o.l.map(x => ({...x})); let ch = 0;
     for (const [i, x] of l.entries()){
@@ -1623,7 +1641,7 @@ async function checkOldDocs(){
     }catch(e){ console.warn(d.name, e); }
   }
   // fragments laissés par une contre-lecture antérieure : première passe immédiate, d'après le texte seul
-  const late = [...IDX.docs.values()].filter(d => d.swept !== SWEEP && doubtCount(d)); let settled = 0, aside = 0;
+  const late = [...IDX.docs.values()].filter(d => d.swept !== SWEEP && (doubtCount(d) || setAside(d).length)); let settled = 0, aside = 0;
   if (late.length) try{
     OCR.checking = "Nouvelle vérification des fragments douteux…"; drawOcrBox(); const D = await prepareWords();
     for (const [i, d] of late.entries()){
@@ -1631,7 +1649,7 @@ async function checkOldDocs(){
       const cur = IDX.docs.get(d.id); if (!cur || fixer?.id === d.id) continue;
       const r = sweepDoc(cur, D); settled += r.hit; aside += sum(setAside(r.d)) - sum(setAside(cur)); await putDoc({...r.d, swept: SWEEP, stale: 1});
     }
-    OCR.last = `${settled} fragment(s) douteux réglé(s) automatiquement, ${aside} ligne(s) illisible(s) mise(s) de côté.`;
+    OCR.last = `${settled} fragment(s) douteux réglé(s) automatiquement, ${aside} paraphe(s), signature(s) ou ligne(s) illisible(s) mis de côté.`;
   }catch(e){ console.warn("vérification des fragments", e); }
   OCR.checking = "";
   for (const d of [...IDX.docs.values()].filter(d => d.stale)) await (saving = saving.then(() => reindex(d.id)).catch(e => console.warn(d.name, e)));   // corrections interrompues
@@ -1655,7 +1673,7 @@ function readingState(d){
   const fixedN = autoFixed(d).reduce((a, x) => a + x[1], 0);
   if (fixedN) h += `<div class="m">${fixedN} ligne(s) corrigée(s) par la contre-lecture · <button class="link" data-auto="${d.id}">Revoir</button></div>`;
   const asideN = sum(setAside(d));
-  if (asideN) h += `<div class="m">${asideN} ligne(s) illisible(s) mise(s) de côté · <button class="link" data-aside="${d.id}">Voir</button></div>`;
+  if (asideN) h += `<div class="m">${asideN} paraphe(s), signature(s) ou ligne(s) illisible(s) mis de côté · <button class="link" data-aside="${d.id}">Voir</button></div>`;
   if (rest.length) h += `<div class="w">⚠ Lecture difficile, à vérifier : ${rest.slice(0, 12).map(n => `<button class="link" data-page="${n}">p. ${n}</button>`).join(", ")}${rest.length > 12 ? "…" : ""}</div>`;
   return h;
 }
