@@ -47,9 +47,11 @@ Elle est gratuite, sans abonnement, et n'a jamais besoin d'être réinstallée.
   - *Astuce :* si vous nommez les fichiers `AAAA-MM-JJ Titre.pdf`, la date sera fiable.
   - Les pages scannées (des images sans texte) ou dont le texte est inexploitable sont signalées. Le bouton
     **Lire les pages scannées** les convertit en texte sur l'appareil, sans rien envoyer. La première fois, il télécharge
-    le lecteur (environ 45 Mo). Comptez plusieurs secondes par page, et gardez l'appli ouverte.
+    le lecteur (environ 55 Mo). Comptez plusieurs secondes par page, et gardez l'appli ouverte.
   - Après lecture, une fiabilité est affichée et les pages encore difficiles sont listées. Dans un document ouvert,
     **Texte lu** montre ce que l'appli a compris de la page. L'écriture manuscrite n'est pas reconnue.
+  - Avant de vous solliciter, l'appli relit chaque ligne douteuse avec un second lecteur et un dictionnaire français. Elle ne choisit
+    jamais un nombre à votre place. **Revoir** montre ce qu'elle a corrigé.
   - **Corriger les fragments douteux** affiche l'image de chaque ligne mal lue, avec son texte à corriger dessous. **Corriger toute la
     page** affiche la page à côté de son texte. Les corrections restent dans l'appli : elles sont perdues si l'accord est supprimé.
 - **Socle et avenants** : le texte le plus ancien d'une famille est le socle, les plus récents sont rangés dessous. Le lien est
