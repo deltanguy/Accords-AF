@@ -236,7 +236,7 @@ const reqP = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result);
 const done = t => new Promise((res, rej) => { t.oncomplete = res; t.onerror = t.onabort = () => rej(t.error); });
 
 /* ------------------------------------------------------------ texte */
-const norm = s => s.toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "");
+const norm = s => s.replace(/[⁰¹²³⁴-⁹]/g, " ").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "");
 const STOP = new Set(`le la les l un une des du de d et ou a au aux en dans pour par sur avec sans ce cet cette ces qui que qu quoi quel quelle quels quelles est sont etre ete ont avoir il elle ils elles on nous vous je j tu se s sa son ses leur leurs y ne n pas plus moins comment combien quand peut peux peuvent doit doivent faut si mon ma mes notre nos votre vos tout tous toute toutes entre chez lors selon cas fait faire c me m te t lui eux dont alors aussi bien tres donc ai as avez accord accords entreprise present presente`.split(/\s+/));
 function stem(w){
   if (w.length > 4 && /[sx]$/.test(w)) w = w.slice(0, -1);
@@ -290,13 +290,22 @@ async function openPdf(buf){
 }
 async function pageText(page){
   const tc = await page.getTextContent();
-  let s = "", lastY = null;
-  for (const it of tc.items){
-    if (!("str" in it)) continue;
-    const y = it.transform ? it.transform[5] : null;
+  let s = "", lastY = null, lastH = 0;
+  const items = tc.items.filter(it => "str" in it), size = it => it?.transform ? Math.hypot(it.transform[2], it.transform[3]) : 0;
+  // numéro de renvoi : un ou deux chiffres plus petits et un peu plus hauts que le texte voisin
+  const raised = (it, y, h) => h && size(it) < .8 * h && it.transform[5] - y > .12 * h && it.transform[5] - y < .8 * h;
+  for (const [i, it] of items.entries()){
+    const y = it.transform ? it.transform[5] : null, num = it.str.trim();
+    if (/^\d{1,2}$/.test(num) && y !== null){
+      const next = items.slice(i + 1, i + 3).find(x => x.str.trim()), after = lastY !== null && raised(it, lastY, lastH) && !s.endsWith("\n") && !/\d\s*$/.test(s), before = !after && next?.transform && raised(it, next.transform[5], size(next)) && next.transform[4] > it.transform[4];
+      if (after || before){
+        if (before && s && !s.endsWith("\n")) s += "\n";
+        s = after ? s.trimEnd() : s; s += [...num].map(d => "⁰¹²³⁴⁵⁶⁷⁸⁹"[d]).join("") + (before ? " " : ""); if (before) lastY = next.transform[5]; continue;
+      }
+    }
     if (lastY !== null && y !== null && Math.abs(y - lastY) > 2 && !s.endsWith("\n")) s += "\n";
     s += it.str; if (it.hasEOL) s += "\n";
-    lastY = y;
+    if (it.str.trim()){ lastY = y; lastH = size(it); } else if (lastY === null) lastY = y;
   }
   return s;
 }
@@ -746,11 +755,12 @@ function nearDocs(){
   return m;
 }
 // (Ré)enregistre le texte d'un accord : passages, date, pages restant à lire
+const TEXT = 2;   // version de l'extraction du texte des PDF (2 : numéros de renvoi)
 async function saveText(doc, rawPages){
   const ocr = doc.ocr || {};
   const pages = rawPages.map(([n, s]) => [n, ocr[n]?.t ?? s]);
   const upd = {...doc, date: doc.dateFixed ? doc.date : detectDate(doc.name, pages), pages: pages.length, warning: "",
-    sig: signature(pages.map(p => p[1]).join("\n")), nchars: pages.reduce((a, p) => a + p[1].trim().length, 0),
+    tv: TEXT, sig: signature(pages.map(p => p[1]).join("\n")), nchars: pages.reduce((a, p) => a + p[1].trim().length, 0),
     toRead: rawPages.filter(([n, , bad]) => bad && !ocr[n]).map(p => p[0])};
   const chunks = buildChunks(pages).map((c, seq) => ({...c, doc_id: doc.id, seq}));
   const t = tx(["docs", "chunks"], "readwrite"), cs = t.objectStore("chunks");
@@ -773,8 +783,28 @@ async function removeDoc(id){
 /* ------------------------------------------------------------ lecteur principal (PP-OCRv6, réseau de neurones)
    Exécuté dans un worker créé à partir d'un Blob : il hérite ainsi du verrou de confidentialité de la page.
    Reçoit une page en gris, repère les lignes de texte, puis les lit une par une. */
+// Formes d'encre d'une zone : composantes connexes {x0, x1, y0, y1, n: pixels, e: pixels de bord}, en pixels de la page
+function inkParts(im, b){
+  const X = Math.max(0, Math.round(b.x)), Y = Math.max(0, Math.round(b.y)), W = Math.min(im.w - X, Math.round(b.w)), H = Math.min(im.g.length / im.w - Y, Math.round(b.h)), on = new Uint8Array(Math.max(0, W * H)), out = [];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (im.g[(y + Y) * im.w + x + X] < 150) on[y * W + x] = 1;
+  const stack = [];
+  for (let s = 0; s < on.length; s++) if (on[s] === 1){
+    const p = {x0:W, x1:0, y0:H, y1:0, n:0, e:0}; on[s] = 2; stack.push(s);
+    while (stack.length){
+      const i = stack.pop(), x = i % W, y = (i / W) | 0; p.n++; let edge = 0;
+      if (x < p.x0) p.x0 = x; if (x > p.x1) p.x1 = x; if (y < p.y0) p.y0 = y; if (y > p.y1) p.y1 = y;
+      for (let d = 0; d < 8; d++){
+        const u = x + [1, -1, 0, 0, 1, 1, -1, -1][d], v = y + [0, 0, 1, -1, 1, -1, 1, -1][d], q = v * W + u;
+        if (u < 0 || v < 0 || u >= W || v >= H || !on[q]){ if (d < 4) edge = 1; } else if (on[q] === 1){ on[q] = 2; stack.push(q); }
+      }
+      p.e += edge;
+    }
+    if (p.n > 12) out.push(p);
+  }
+  return out;
+}
 function readerWorker(){
-  let det, rec, letters, classes;
+  let det, rec, letters, classes, digitKeys;
   const T = (d, w, h) => new ort.Tensor("float32", d, [1, 3, h, w]);
   // Redimensionne une zone de l'image en moyennant les pixels, et la normalise entre -1 et 1 sur trois canaux
   function sample({w, g}, x0, y0, sw, sh, W, H){
@@ -817,18 +847,46 @@ function readerWorker(){
     }
     return boxes;
   }
-  async function readLine(im, b){
+  // Numéros de renvoi : un ou deux petits chiffres imprimés plus haut que la ligne, sans rien dessous
+  async function findNotes(im, b){
+    const P = inkParts(im, b).filter(p => p.y1 - p.y0 > 5), md = a => a.sort((x, y) => x - y)[a.length >> 1]; if (P.length < 4) return [];
+    const base = md(P.filter(p => p.y1 - p.y0 > .2 * b.h).map(p => p.y1)), tall = P.filter(p => Math.abs(p.y1 - base) < .1 * b.h).map(p => base - p.y0).sort((x, y) => x - y), cap = tall[Math.floor(tall.length * .92)]; if (!cap || cap < 14) return [];
+    const up = P.filter(p => { const h = p.y1 - p.y0 + 1, w = p.x1 - p.x0 + 1;
+      return h > .4 * cap && h < .85 * cap && w > .12 * cap && w < .75 * cap && base - p.y1 > .24 * cap && base - p.y0 > .8 * cap && !P.some(q => q !== p && q.y1 > base - .2 * cap && Math.min(q.x1, p.x1) - Math.max(q.x0, p.x0) > .3 * w); }).sort((p, q) => p.x0 - q.x0);
+    const groups = []; for (const p of up){ const g = groups.at(-1); if (g && p.x0 - g.x1 < .3 * cap) { g.x1 = p.x1; g.y0 = Math.min(g.y0, p.y0); g.y1 = Math.max(g.y1, p.y1); g.k++; } else groups.push({...p, k:1}); }
+    const out = [];
+    for (const g of groups){
+      if (g.k > 2) continue;
+      let dark = 0, all = 0; for (let y = g.y1 + 3; y < base - 1; y++) for (let x = g.x0; x <= g.x1; x++){ all++; if (im.g[(Math.round(b.y) + y) * im.w + Math.round(b.x) + x] < 150) dark++; }
+      if (dark > .03 * all) continue;   // reste d'une lettre abîmée
+      const h = g.y1 - g.y0 + 1, pad = .3 * h, B = {x: b.x + g.x0 - pad, y: b.y + g.y0 - pad, w: g.x1 - g.x0 + 1 + 2 * pad, h: h + 2 * pad};
+      const r = await readLine(im, B, true); out.push({x0: g.x0, x1: g.x1, cap, t: r.t, c: r.c, k: g.k});
+    }
+    return out;
+  }
+  async function readLine(im, b, only = false){
     const W = Math.min(3200, Math.max(48, Math.round(48 * b.w / b.h)));
     const out = await rec.run({[rec.inputNames[0]]: T(sample(im, Math.round(b.x), Math.round(b.y), b.w, b.h, W, 48), W, 48)});
-    const p = out[rec.outputNames[0]].data, n = p.length / classes; let t = "", last = 0, s = 0, c = 0, m = 1, at = 0, pc = [], alt = {};
+    const p = out[rec.outputNames[0]].data, n = p.length / classes; let t = "", last = 0, s = 0, c = 0, m = 1, at = 0, pc = [], px = [], alt = {};
     for (let i = 0; i < n; i++){   // seuls les caractères français sont permis
-      const o = i * classes; let k = 0, v = p[o]; for (const j of letters.keys) if (p[o + j] > v){ v = p[o + j]; k = j; }
+      const o = i * classes; let k = 0, v = p[o]; for (const j of only ? digitKeys : letters.keys) if (p[o + j] > v){ v = p[o + j]; k = j; }
       if (k && k !== last){ if (v < .97 && /\p{L}/u.test(letters.map[k])){   // autres lettres possibles d'après l'image
           const a = letters.keys.filter(j => j !== k && p[o + j] > .01 && /\p{L}/u.test(letters.map[j])).sort((x, y) => p[o + y] - p[o + x]).slice(0, 4);
           if (a.length) alt[t.length] = [...new Set(a.map(j => letters.map[j].normalize("NFD")[0].toLowerCase()))].join(""); }
-        pc.push(v);
-        if (v < m && (/[\p{L}\d%€]/u.test(letters.map[k]) || (/\d$/.test(t) && letters.map[k] !== " "))){ m = v; at = t.length; } t += letters.map[k]; s += v; c++; } last = k;
+        pc.push(v); px.push((i + .5) / n * b.w); t += letters.map[k]; s += v; c++; } last = k;
     }
+    if (only) return {t, c: c ? s / c : 0};
+    if (t.length > 3) for (const g of await findNotes(im, b)){
+      const mid = (g.x0 + g.x1) / 2, near = (g.x1 - g.x0) / 2 + .16 * g.cap; const on = i => Math.abs(px[i] - mid) <= near && (px[i] >= g.x0 || !/\p{L}/u.test(t[i])); let i = px.findIndex((x, i) => on(i)), n = 0;
+      if (i < 0) i = px.findIndex(x => x > mid); if (i < 0) i = t.length;
+      while (i + n < t.length && on(i + n)) n++;
+      const was = t.slice(i, i + n), dug = (was.match(/[\d⁰¹²³⁴-⁹]{1,2}/) || [""])[0], num = g.t.length === g.k && g.c > (dug ? .35 : .7) ? g.t : /^\d+$/.test(dug) ? dug : "";
+      if (!/^([\s.,;:)»!?]|$)/.test(t.slice(i + n)) && (i > 0 || /^\d/.test(t.slice(i + n)))) continue;   // au milieu d'un mot ou d'un nombre
+      if (!num || /[\p{L}]{2}|[°€%]/u.test(was) || /\d\s*$/.test(t.slice(0, i)) || (/^(m|cm|km)$/i.test((t.slice(0, i).match(/\p{L}+$/u) || [""])[0]) && num !== "2" && num !== "3")) continue;
+      const a = t.slice(0, i).trimEnd(), z = t.slice(i + n), sup = [...num].map(d => "⁰¹²³⁴⁵⁶⁷⁸⁹"[d]).join("") + (/^[\p{L}\d]/u.test(z) ? " " : ""), fill = Array(sup.length).fill(1);
+      pc = [...pc.slice(0, a.length), ...fill, ...pc.slice(i + n)]; px = [...px.slice(0, a.length), ...fill.map(() => mid), ...px.slice(i + n)]; t = a + sup + z; alt = {};
+    }
+    for (let i = 0; i < t.length; i++) if (pc[i] < m && (/[\p{L}\d%€]/u.test(t[i]) || (/\d/.test(t[i - 1] || "") && t[i] !== " "))){ m = pc[i]; at = i; }
     const a = t.lastIndexOf(" ", at) + 1, z = (t.indexOf(" ", at) + 1 || t.length + 1) - 1, lead = t.length - t.trimStart().length;
     return {t: t.trim(), c: c ? 100 * s / c : 0, m: 100 * m, pc: pc.slice(lead, lead + t.trim().length), alt: lead ? null : alt, a: Math.max(0, a - lead), z: Math.max(0, z - lead)};
   }
@@ -870,7 +928,7 @@ function readerWorker(){
     try{
       if (m.init){
         importScripts(m.init.ort + "ort.wasm.min.js"); ort.env.wasm.wasmPaths = m.init.ort; ort.env.wasm.numThreads = 1; ort.env.logLevel = "error";
-        letters = {map: m.init.alphabet.lettres, keys: Object.keys(m.init.alphabet.lettres).map(Number)}; classes = m.init.alphabet.classes;
+        letters = {map: m.init.alphabet.lettres, keys: Object.keys(m.init.alphabet.lettres).map(Number)}; classes = m.init.alphabet.classes; digitKeys = letters.keys.filter(k => /^\d$/.test(letters.map[k]));
         det = await ort.InferenceSession.create(m.init.det); rec = await ort.InferenceSession.create(m.init.rec); postMessage({ok: true});
       } else postMessage(await read(m));
     }catch(e){ postMessage({error: String(e.message || e)}); }
@@ -1146,8 +1204,8 @@ async function settleFragment(el, state){
    3. S'il reste un doute, un second lecteur relit l'image de la ligne.
    Les chiffres d'un nombre ne sont jamais modifiés : un nombre mal lu est toujours soumis à l'utilisateur.
    État s = 3 : ligne confirmée ou corrigée automatiquement ; o = texte d'avant ; q = mots restés douteux. */
-const SWEEP = 4;  // version de la révision du texte faite à l'ouverture
-const PASS = 2;   // version de la contre-lecture : les fragments traités par une version antérieure sont revus
+const SWEEP = 5;  // version de la révision du texte faite à l'ouverture
+const PASS = 3;   // version de la contre-lecture : les fragments traités par une version antérieure sont revus
 const lig = w => w.toLowerCase().replace(/œ/g, "oe").replace(/æ/g, "ae").replace(/’/g, "'");
 const bareOf = w => norm(lig(w));
 const digits = s => (s.match(/\d+(?:[.,]\d+)*/g) || []).join(" ");
@@ -1366,6 +1424,23 @@ function isNoise(l, D, ls = []){
   return good < .4 * size;
 }
 // Paraphes et signatures : tracé court, sans mot français, dans une marge, sous le texte, après « Fait à… » ou d'une taille anormale
+// Finesse du trait par rapport à la hauteur des lettres : environ 0,15 pour de l'imprimé, 0,05 pour un paraphe
+function strokes(im, l){
+  const P = inkParts(im, l), W = Math.round(l.w), H = Math.round(l.h), mid = a => a.sort((x, y) => x - y)[a.length >> 1] || 0;
+  const big = P.filter(p => { const w = p.x1 - p.x0 + 1, h = p.y1 - p.y0 + 1; return h > .25 * H && w > .12 * h && (p.x0 < 2) + (p.y0 < 2) + (p.x1 > W - 3) + (p.y1 > H - 3) < 3; });   // sans les filets de tableau
+  const h = mid(big.map(p => p.y1 - p.y0 + 1)); return {h, k: h ? 2 * big.reduce((a, p) => a + p.n, 0) / big.reduce((a, p) => a + p.e, 0) / h : 1};
+}
+// Écarte les tracés manuscrits d'une page d'après son image ; renvoie leur nombre
+function dropInk(ls, im, D){
+  const S = ls.map(l => strokes(im, l)), ref = ls.map((l, i) => l.t.length > 8 && l.c >= 90 && S[i].k > .11 ? S[i].h : 0).filter(Boolean).sort((a, b) => a - b), H = ref[ref.length >> 1] || im.h / 160; let n = 0;
+  ls.forEach((l, i) => {
+    if (l.s === 1 || l.s === 2 || l.s === 5) return;
+    const {k, h} = S[i], hand = (k < .1 && h > 1.4 * H) || (k < .115 && h > 2.5 * H) || (k < .075 && h > H); if (!hand) return;
+    if (l.c >= 90 && (l.t.match(/\p{L}{4,}/gu) || []).filter(w => known(w, D) && w === w.toLowerCase()).length > 1) return;   // grand titre bien lu
+    if (isDoubtful(l)) n++; l.s = 5; delete l.o; delete l.q;
+  });
+  return n;
+}
 function findInk(ls, D){
   const print = ls.filter(l => !isDoubtful(l) && l.s !== 4 && l.s !== 5 && l.t.length >= 15), mid = (a, f) => a.map(f).sort((x, y) => x - y)[a.length >> 1];
   const H = print.length ? mid(print, l => l.h) : 0, x0 = Math.min(...print.map(l => l.x)), x1 = Math.max(...print.map(l => l.x + l.w)), y1 = Math.max(...print.map(l => l.y + l.h));
@@ -1390,7 +1465,8 @@ function applyResult(l, r, sure){
 async function verifyLines(best, img, only){
   if (!best.l?.length) return;
   let D; try{ D = await prepareWords(); }catch(e){ console.warn(e); return; }
-  const ls = best.l; for (const l of findInk(ls, D)){ l.s = 5; delete l.o; }   // inutile de les faire relire
+  const ls = best.l; if (img) dropInk(ls, img, D);
+  for (const l of findInk(ls, D)){ l.s = 5; delete l.o; }   // inutile de les faire relire
   for (const l of ls) if (!l.s){ const t = tidy(l.t); if (t !== l.t){ l.t = t; delete l.pc; delete l.alt; } }
   for (const [i, l] of ls.entries()){
     if (l.s || (only && !only(l))) continue;
@@ -1511,7 +1587,7 @@ async function recheckPage(reader, page, o){
   todo.forEach((x, i) => { const n = r.lines[i]; if (n.t && digits(n.t) !== digits(x.t)) x.hold = 1;   // deux lectures d'un nombre : on garde la première, à contrôler
     else if (n.t && n.c >= Math.min(x.c, 90) - 3){ x.o ??= x.t; Object.assign(x, {t:n.t, c:Math.round(n.c), m:Math.round(n.m), a:n.a, z:n.z, pc:n.pc, alt:n.alt}); } });
   await verifyLines({l}, im, isDoubtful);
-  const u = {...o, l, p: PASS, t: composeText(l), c: pageConf(l)}; if (!worthKeeping(l)) delete u.l; return u;
+  const u = {...o, l, p: PASS, ink: 1, t: composeText(l), c: pageConf(l)}; if (!worthKeeping(l)) delete u.l; return u;
 }
 // Second lecteur réglé pour lire une seule ligne ; les demandes passent une par une
 let checker = null;
@@ -1537,7 +1613,7 @@ async function secondReading(im){
 async function startReaders(n){
   const get = async (f, kind) => { const r = await fetch("lecteur/" + f); if (!r.ok) throw new Error("fichier " + f + " introuvable"); return r[kind](); };
   const [det, rec, alphabet] = await Promise.all([get("PP-OCRv6_det_small.onnx", "arrayBuffer"), get("PP-OCRv6_rec_small.onnx", "arrayBuffer"), get("alphabet.json", "json")]);
-  const url = URL.createObjectURL(new Blob([`(${readerWorker})()`], {type:"text/javascript"})), out = [];
+  const url = URL.createObjectURL(new Blob([`${inkParts}\n(${readerWorker})()`], {type:"text/javascript"})), out = [];
   const ask = (w, msg, tr) => new Promise((res, rej) => {
     w.onmessage = e => e.data.error ? rej(new Error(e.data.error)) : res(e.data);
     w.onerror = e => rej(new Error(e.message || "lecteur interrompu")); w.postMessage(msg, tr || []);
@@ -1605,7 +1681,7 @@ async function runOcr(ids, onlyPage = 0, lines = false){
             const prev = read[n];
             if (keep) read[n] = {t: old, c: 100, kept: true};
             else if (prev?.t && wordStats(prev.t).common > wordStats(r.t).common) read[n] = {...prev, v: READER};
-            else read[n] = {t: r.t || old, c: r.blank ? 100 : r.t ? r.c : 0, v: READER, p: PASS, ...(r.l && {l: r.l}), ...(r.geo?.length && {geo: r.geo})};
+            else read[n] = {t: r.t || old, c: r.blank ? 100 : r.t ? r.c : 0, v: READER, p: PASS, ink: 1, ...(r.l && {l: r.l}), ...(r.geo?.length && {geo: r.geo})};
             if (onlyPage && keep) errs.push("le texte déjà présent est meilleur que la nouvelle lecture, il est conservé");
             count++; $("#ocrbar").style.width = 100 * count / total + "%"; await keepSafe();
           }
@@ -1625,9 +1701,10 @@ async function runOcr(ids, onlyPage = 0, lines = false){
 }
 // Accords importés avant cette version : repère une fois pour toutes leurs pages illisibles
 async function checkOldDocs(){
-  const old = [...IDX.docs.values()].filter(d => !d.sig);
+  const isOld = d => !d.sig || (d.type === "pdf" && d.tv !== TEXT), old = [...IDX.docs.values()].filter(isOld);
   for (const [i, d] of old.entries()){
-    OCR.checking = `Vérification des accords déjà importés (lisibilité, doublons) : ${i + 1}/${old.length}…`; drawOcrBox();
+    if (OCR.running) break;
+    OCR.checking = `Vérification des accords déjà importés (renvois de notes, doublons) : ${i + 1}/${old.length}…`; drawOcrBox();
     try{
       if (d.type !== "pdf"){
         const text = [...IDX.chunks.values()].filter(c => c.doc_id === d.id).map(c => c.text).join("\n");
@@ -1637,7 +1714,7 @@ async function checkOldDocs(){
       }
       const blob = await reqP(tx(["files"]).objectStore("files").get(d.id)); if (!blob) continue;
       const pages = await pdfPages(await blob.arrayBuffer());
-      if (IDX.docs.has(d.id) && !IDX.docs.get(d.id).sig) await saveText(d, pages);
+      const cur = IDX.docs.get(d.id); if (cur && isOld(cur) && !OCR.running && fixer?.id !== d.id) await saveText(cur, pages);
     }catch(e){ console.warn(d.name, e); }
   }
   // fragments laissés par une contre-lecture antérieure : première passe immédiate, d'après le texte seul
@@ -1651,6 +1728,30 @@ async function checkOldDocs(){
     }
     OCR.last = `${settled} fragment(s) douteux réglé(s) automatiquement, ${aside} paraphe(s), signature(s) ou ligne(s) illisible(s) mis de côté.`;
   }catch(e){ console.warn("vérification des fragments", e); }
+  // paraphes et signatures parmi ces fragments, d'après l'image des seules pages concernées
+  const pagesOf = d => Object.keys(d.ocr || {}).filter(n => !d.ocr[n].ink && d.ocr[n].l?.some(isDoubtful)), marked = [...IDX.docs.values()].filter(d => pagesOf(d).length), all = marked.reduce((a, d) => a + pagesOf(d).length, 0); let looked = 0, inked = 0;
+  if (all) try{
+    const D = await prepareWords();
+    for (const d of marked){
+      if (OCR.running) break;
+      const blob = await reqP(tx(["files"]).objectStore("files").get(d.id)); if (!blob) continue;
+      const o = await openPdf(await blob.arrayBuffer()), found = {};
+      try{
+        for (const n of pagesOf(d)){
+          if (OCR.running) break; OCR.checking = `Recherche des paraphes et signatures : page ${++looked}/${all}…`; drawOcrBox();
+          const page = await o.pdf.getPage(+n), cv = await straightPage(page, d.ocr[n].geo), im = flatten(toGray(cv)); free(cv); page.cleanup(); await new Promise(r => setTimeout(r));
+          const l = d.ocr[n].l.map(x => ({...x})); if (!im.blank) dropInk(l, im, D); found[n] = {from: d.ocr[n], l};
+        }
+      }finally{ await o.task.destroy(); }
+      const cur = IDX.docs.get(d.id); if (!cur || OCR.running) break;
+      const ocr = {...cur.ocr}; let ch = 0;
+      for (const [n, {from, l}] of Object.entries(found)) if (ocr[n] === from){   // page inchangée entre-temps
+        const c = from.l.filter(isDoubtful).length - l.filter(isDoubtful).length; inked += c; ch++;
+        ocr[n] = {...from, l, ink: 1, t: c ? composeText(l) : from.t, c: pageConf(l)}; if (!worthKeeping(l)) delete ocr[n].l; }
+      if (ch) await putDoc({...cur, ocr, stale: 1});
+    }
+    OCR.last = [OCR.last, `${inked} paraphe(s) ou signature(s) retiré(s) des fragments.`].filter(Boolean).join(" ");
+  }catch(e){ console.warn("paraphes", e); }
   OCR.checking = "";
   for (const d of [...IDX.docs.values()].filter(d => d.stale)) await (saving = saving.then(() => reindex(d.id)).catch(e => console.warn(d.name, e)));   // corrections interrompues
   drawDocs();
