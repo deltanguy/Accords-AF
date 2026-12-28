@@ -50,6 +50,8 @@ Elle est gratuite, sans abonnement, et n'a jamais besoin d'être réinstallée.
     le lecteur (environ 45 Mo). Comptez plusieurs secondes par page, et gardez l'appli ouverte.
   - Après lecture, une fiabilité est affichée et les pages encore difficiles sont listées. Dans un document ouvert,
     **Texte lu** montre ce que l'appli a compris de la page. L'écriture manuscrite n'est pas reconnue.
+  - **Corriger les fragments douteux** affiche l'image de chaque ligne mal lue, avec son texte à corriger dessous. **Corriger toute la
+    page** affiche la page à côté de son texte. Les corrections restent dans l'appli : elles sont perdues si l'accord est supprimé.
 - **Socle et avenants** : le texte le plus ancien d'une famille est le socle, les plus récents sont rangés dessous. Le lien est
   déduit d'un texte presque identique, ou d'un avenant qui cite la date de l'accord. **Voir ce qui change** compare les articles.
   Si le classement est faux, corrigez-le avec **Date et lien**. Dans les réponses, un article modifié depuis est signalé.
