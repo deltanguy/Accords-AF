@@ -14,7 +14,13 @@ self.addEventListener("fetch", e => {
   const req = e.request;
   if (req.method !== "GET") return;
   const url = new URL(req.url);
-  if (url.origin === location.origin) {
+  if (url.origin === location.origin && url.pathname.endsWith(".onnx")) {
+    // modèles de lecture (31 Mo) : cache d'abord, leur nom change avec leur version
+    e.respondWith(caches.match(req).then(hit => hit || fetch(req).then(r => {
+      if (r.ok) { const copy = r.clone(); caches.open(CACHE).then(c => c.put(req, copy)); }
+      return r;
+    })));
+  } else if (url.origin === location.origin) {
     // l'appli : réseau d'abord (pour recevoir les mises à jour), cache si hors ligne
     e.respondWith(fetch(req).then(r => {
       const copy = r.clone(); caches.open(CACHE).then(c => c.put(req, copy)); return r;

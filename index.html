@@ -91,6 +91,11 @@
   .sheet .body canvas{display:block;max-width:100%;margin:0 auto;box-shadow:0 1px 6px rgba(0,0,0,.2);background:#fff}
   .sheet .actions{display:flex;gap:10px;padding:12px 20px;border-top:1px solid var(--line);align-items:center;flex-wrap:wrap}
   .close{margin-left:auto;border:0;background:var(--bg);border-radius:50%;width:40px;height:40px;font-size:18px;cursor:pointer;flex:none}
+  .doc.kid{margin-left:34px}
+  .diff del{background:rgba(220,60,40,.16);text-decoration:line-through}.diff ins{background:rgba(20,150,90,.18);text-decoration:underline}
+  .diff p{white-space:pre-wrap;margin:6px 0 10px}.diff .m{color:var(--muted);font-size:14px}
+  .sheet input[type=date]{height:44px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:0 12px}
+  .hit .w{color:var(--warn);font-size:14px;margin-bottom:6px}
   .doc .g{color:var(--ok);font-size:14px}
   .btn.small{height:36px;padding:0 14px;font-size:14px;border-radius:10px;margin-top:6px}
   .report{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:12px;font-size:15px}
@@ -183,6 +188,7 @@
 const PDFJS = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.min.mjs";
 const PDFJS_WORKER = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.worker.min.mjs";
 const WEBLLM = "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2/+esm";
+const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
 const TESSERACT = "https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/";
 const TESSERACT_CORE = "https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0";
 const TESSERACT_LANG = "https://cdn.jsdelivr.net/npm/@tesseract.js-data/fra@1.0.0/4.0.0_best_int";
@@ -449,7 +455,7 @@ function unindexDoc(docId){
   const ids = new Set(); for (const [id, c] of IDX.chunks) if (c.doc_id === docId) ids.add(id);
   for (const [t, p] of IDX.postings){ const f = p.filter(x => !ids.has(x[0])); if (f.length) IDX.postings.set(t, f); else IDX.postings.delete(t); }
   for (const id of ids){ IDX.chunks.delete(id); IDX.len.delete(id); }
-  IDX.docs.delete(docId); nearCache = null; finishIndex();
+  IDX.docs.delete(docId); resetLinks(); finishIndex();
 }
 function search(queries, limit = 15, perDoc = 4){
   const N = IDX.chunks.size || 1, k1 = 1.2, b = 0.75, scores = new Map();
@@ -486,6 +492,184 @@ function snippet(text, stems, width = 320){
   for (const [a, b] of hits){ if (a < start || b > end) continue; if (a > pos) segs.push([text.slice(pos, a), false]); segs.push([text.slice(a, b), true]); pos = b; }
   segs.push([text.slice(pos, end) + (end < text.length ? "…" : ""), false]);
   return segs;
+}
+
+/* ------------------------------------------------------------ socle et avenants
+   Dans une même famille, le document le plus ancien est le socle ; les plus récents le modifient ou le complètent.
+   Le lien est déduit du texte, et l'utilisateur peut toujours le corriger (doc.link : absent = automatique, 0 = aucun). */
+let famCache = null, artCache = new Map(), chgCache = new Map();
+function resetLinks(){ nearCache = famCache = null; artCache = new Map(); chgCache = new Map(); }
+const byDoc = () => { const m = new Map(); for (const c of IDX.chunks.values()) m.has(c.doc_id) ? m.get(c.doc_id).push(c) : m.set(c.doc_id, [c]);
+  for (const a of m.values()) a.sort((x, y) => x.seq - y.seq); return m; };
+// Lignes du document [texte, page], sans les répétitions dues au chevauchement des passages
+function joinChunks(chunks){
+  const out = []; let label = null;
+  for (const c of chunks){
+    const ls = c.text.split("\n"); let k = 0;
+    if (c.article === label) for (let n = Math.min(ls.length, out.length, 40); n > 0 && !k; n--)
+      if (ls.slice(0, n).every((l, i) => out[out.length - n + i][0] === l)) k = n;
+    ls.slice(k).forEach(l => out.push([l, c.page])); label = c.article;
+  }
+  return out;
+}
+const ROMAN = {i:1, v:5, x:10, l:50, c:100};
+const roman = s => [...s].reduce((a, ch, i) => a + (ROMAN[ch] < (ROMAN[s[i + 1]] || 0) ? -1 : 1) * ROMAN[ch], 0);
+// « Article 1er - … » → "1", « ARTICLE IV » → "4", « Article 3.2 » → "3.2"
+function articleNum(line){
+  const m = /^(?:article|art\.)\s+(premier|1er|unique|\d+(?:[.\-]\d+)*|[ivxlc]+)\b/.exec(norm(line)); if (!m) return "";
+  return /^(premier|1er|unique)$/.test(m[1]) ? "1" : /^[ivxlc]+$/.test(m[1]) ? String(roman(m[1])) : m[1].replace(/-/g, ".");
+}
+function articlesOf(id){
+  if (artCache.has(id)) return artCache.get(id);
+  const out = [], used = new Set(); let part = "", cur = {num:"", key:"debut", title:"Début du document", lines:[], page:1};
+  out.push(cur);
+  for (const [l, page] of joinChunks([...IDX.chunks.values()].filter(c => c.doc_id === id).sort((a, b) => a.seq - b.seq))){
+    if (l.length < 160 && HEAD_RE.test(l) && !TOC_RE.test(l)){
+      const num = articleNum(l); let key = num || norm(l).split(/[\s:.–-]+/).slice(0, 2).join(" ");
+      if (!num) part = key; if (used.has(key)) key = part + "/" + key; used.add(key);
+      out.push(cur = {num, key, title:l, lines:[], page});
+    } else cur.lines.push(l);
+  }
+  const res = out.filter(a => a.num || a.lines.length).map(a => ({...a, text: (a.key === "debut" ? "" : a.title + "\n") + a.lines.join("\n")}));
+  artCache.set(id, res); return res;
+}
+function families(){
+  if (famCache) return famCache;
+  const chunks = byDoc(), docs = [...IDX.docs.values()], parent = new Map(), kids = new Map();
+  const mois = MOIS.map(norm), REF = new RegExp(`\\b(?:accord|avenant|convention)\\b[^.;]{0,160}?\\b(?:du|le)\\s+(?:(\\d{1,2})(?:er)?\\s+(${mois.join("|")})\\s+(\\d{4})|(\\d{1,2})[/.](\\d{1,2})[/.](\\d{4}))`, "g");
+  const p2 = x => String(x).padStart(2, "0"), topic = d => new Set(tokens(d.title.replace(/avenant|\d+|n°/gi, " ")));
+  const info = new Map(docs.map(d => {
+    const head = norm((chunks.get(d.id) || []).slice(0, 4).map(c => c.text).join(" ").slice(0, 4000)).replace(/\s+/g, " ");
+    return [d.id, {topic: topic(d), amend: /\bavenant\b/.test(norm(d.title)) || /\bavenant\b/.test(head.slice(0, 500)),
+      refs: new Set([...head.matchAll(REF)].map(m => m[1] ? `${m[3]}-${p2(mois.indexOf(m[2]) + 1)}-${p2(m[1])}` : `${m[6]}-${p2(m[5])}-${p2(m[4])}`))}];
+  }));
+  for (const d of docs){
+    if (d.link !== undefined){ if (d.link && IDX.docs.has(d.link)) parent.set(d.id, {id:d.link, why:"lien choisi par vous"}); if (!d.link || IDX.docs.has(d.link)) continue; }
+    if (!d.date) continue;
+    const me = info.get(d.id); let best = null;
+    for (const o of docs){
+      if (o.id === d.id || !o.date || o.date >= d.date) continue;
+      const it = info.get(o.id), sim = similarity(d.sig, o.sig), common = [...me.topic].filter(t => it.topic.has(t)).length, same = common / (Math.min(me.topic.size, it.topic.size) || 1);
+      let v = 0, why = "";
+      if (sim >= .75){ v = 3 + sim; why = `texte identique à ${pct(sim)}`; }
+      else if (me.amend && me.refs.has(o.date)){ v = 2 + same; why = `cite le texte du ${fmtDate(o.date)}`; }
+      else if (me.amend && common && same >= .6 && !it.amend){ v = 1 + same; why = "avenant au titre proche, à vérifier"; }
+      if (v && (!best || v > best.v)) best = {id:o.id, v, why};
+    }
+    if (best) parent.set(d.id, best);
+  }
+  // tout remonte au socle, même quand un avenant en modifie un autre
+  const root = id => { const seen = new Set(); while (parent.has(id) && !seen.has(id)){ seen.add(id); id = parent.get(id).id; } return id; };
+  const roots = new Map(docs.map(d => [d.id, root(d.id)]));
+  for (const d of docs) if (roots.get(d.id) !== d.id) kids.set(roots.get(d.id), [...(kids.get(roots.get(d.id)) || []), d]);
+  for (const a of kids.values()) a.sort((x, y) => (x.date || "").localeCompare(y.date || ""));
+  return famCache = {roots, kids, why: id => parent.get(id)?.why || ""};
+}
+const isAmendment = d => families().roots.get(d.id) !== d.id;
+// Documents de la même famille plus récents que celui-ci, du plus récent au plus ancien
+function laterDocs(d){
+  const f = families(), r = f.roots.get(d.id), kids = f.kids.get(r) || [];
+  return (r === d.id ? kids : kids.filter(k => k.id !== d.id && (k.date || "") > (d.date || ""))).slice().reverse();
+}
+const flat = s => (norm(s).match(/[a-z0-9]+/g) || []).join(" ");
+const CHANGE_RE = /modifi|remplac|complet|supprim|abrog|annul|ajout|inser|revis|prorog|nouvelle redaction/;
+// Ce qu'un texte récent change dans un texte plus ancien, article par article
+function changes(oldId, newId){
+  const k = oldId + ">" + newId; if (chgCache.has(k)) return chgCache.get(k);
+  const A = articlesOf(oldId), B = articlesOf(newId), a = new Map(A.map(x => [x.key, x])), b = new Map(B.map(x => [x.key, x]));
+  const da = IDX.docs.get(oldId), dn = IDX.docs.get(newId), full = similarity(da.sig, dn.sig) >= .5, items = [];
+  if (full){   // texte complet réécrit : comparaison directe
+    for (const x of B){ const o = a.get(x.key);
+      if (!o) items.push({num:x.num, title:x.title, kind:"ajouté", after:x.text, page:x.page});
+      else if (flat(o.text) !== flat(x.text)) items.push({num:x.num, title:x.title, kind:"modifié", before:o.text, after:x.text, page:x.page}); }
+    for (const x of A) if (!b.has(x.key)) items.push({num:x.num, title:x.title, kind:"absent", before:x.text});
+  } else {     // avenant court : articles du socle qu'il dit modifier
+    for (const x of B){
+      const t = norm(x.text).replace(/\s+/g, " ").replace(/^(article|art\.)\s+\S+/, "").replace(/\barticle\s+(?=\d+(er)?\s*(?:[-–:]))/g, " ");
+      if (!CHANGE_RE.test(t)) continue;
+      for (const m of t.matchAll(/\b(?:articles?|art\.)\s+((?:premier|\d+(?:er)?(?:[.\-]\d+)*)(?:\s*(?:,|et)\s*\d+(?:[.\-]\d+)*)*)(?!\s*(?:du|de la|de)\s+(?:code|loi|decret))/g))
+        for (const n of m[1].replace("premier", "1").match(/\d+(?:[.\-]\d+)*/g)){
+          const num = n.replace(/-/g, "."), near = t.slice(Math.max(0, m.index - 90), m.index + 220); if (!CHANGE_RE.test(near) || items.some(i => i.num === num && i.page === x.page)) continue;
+          const o = A.find(y => y.num === num);
+          items.push({num, title: o ? o.title : "Article " + num, kind: /supprim|abrog/.test(near) ? "supprimé" : /ajout|inser|complet/.test(near) ? "complété" : "modifié", before:o?.text, after:x.text, page:x.page, partial:true});
+        }
+    }
+  }
+  const res = {full, items, ocr: !!(Object.keys(da.ocr || {}).length || Object.keys(dn.ocr || {}).length)};
+  chgCache.set(k, res); return res;
+}
+// Recherche : place les textes récents avant ceux qu'ils modifient, et retire les passages repris à l'identique
+function applyFamilies(found, limit){
+  const all = byDoc(), out = [], add = x => { if (!out.some(o => o.c.id === x.c.id)) out.push(x); };
+  for (const c of found){
+    const d = IDX.docs.get(c.doc_id); if (!d) continue;
+    const nums = new Set([...c.text.split("\n"), ...c.article.split(/ › | → /)].map(articleNum).filter(Boolean)), mod = []; let twin = false;
+    for (const l of laterDocs(d)){
+      if ((all.get(l.id) || []).some(x => flat(x.text) === flat(c.text))){ const x = all.get(l.id).find(x => flat(x.text) === flat(c.text)); add({c:x, mod:[], also:d}); twin = true; break; }
+      const it = changes(d.id, l.id).items.filter(i => i.num && nums.has(i.num) && i.kind !== "absent"); if (!it.length) continue;
+      mod.push({id:l.id, title:l.title, date:l.date, what: it.map(i => `article ${i.num} ${i.kind}`).join(", ")});
+      const start = flat(it[0].after).slice(0, 60), x = all.get(l.id).find(x => flat(x.text).includes(start)); if (x) add({c:x, mod:[]});
+    }
+    if (!twin) add({c, mod});
+  }
+  return out.slice(0, limit);
+}
+function wordDiff(a, b){
+  const A = a.split(/\s+/).filter(Boolean), B = b.split(/\s+/).filter(Boolean), eq = (x, y) => flat(x) === flat(y) && !!flat(x) || x === y;
+  let s = 0, e = 0; while (s < A.length && s < B.length && eq(A[s], B[s])) s++;
+  while (e < A.length - s && e < B.length - s && eq(A[A.length - 1 - e], B[B.length - 1 - e])) e++;
+  const x = A.slice(s, A.length - e), y = B.slice(s, B.length - e), out = [["=", B.slice(0, s)]], push = (k, w) => { const l = out[out.length - 1]; l[0] === k ? l[1].push(w) : out.push([k, [w]]); };
+  if (x.length * y.length > 4e6){ if (x.length) out.push(["-", x]); if (y.length) out.push(["+", y]); }
+  else {
+    const fx = x.map(w => flat(w) || w), fy = y.map(w => flat(w) || w), n = y.length + 1, L = new Uint16Array((x.length + 1) * n);
+    for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--) L[i * n + j] = fx[i] === fy[j] ? L[(i + 1) * n + j + 1] + 1 : Math.max(L[(i + 1) * n + j], L[i * n + j + 1]);
+    let i = 0, j = 0;
+    while (i < x.length || j < y.length){
+      if (i < x.length && j < y.length && fx[i] === fy[j]){ push("=", y[j]); i++; j++; }
+      else if (j >= y.length || (i < x.length && L[(i + 1) * n + j] >= L[i * n + j + 1])) push("-", x[i++]); else push("+", y[j++]);
+    }
+  }
+  out.push(["=", B.slice(B.length - e)]);
+  return out.filter(o => o[1].length).map(([k, w]) => k === "=" ? esc(w.join(" ")) : k === "-" ? `<del>${esc(w.join(" "))}</del>` : `<ins>${esc(w.join(" "))}</ins>`).join(" ");
+}
+function openCompare(oldId, newId){
+  const o = IDX.docs.get(oldId), d = IDX.docs.get(newId); if (!o || !d) return;
+  closeSheet(); const r = changes(oldId, newId);
+  $("#sh-t").textContent = "Ce qui change"; $("#sh-m").textContent = `Socle : ${o.title} (${fmtDate(o.date) || "sans date"}) · Texte plus récent : ${d.title} (${fmtDate(d.date) || "sans date"})`;
+  $("#sh-b").style.whiteSpace = "normal"; $("#sh-b").scrollTop = 0;
+  $("#sh-b").innerHTML = `<div class="note">${r.items.length ? (r.full ? "Barré : texte ancien. Souligné : texte nouveau. « Absent » : l'article n'a pas été retrouvé dans le texte récent." : "L'avenant ne reprend pas tout l'accord : voici les articles qu'il cite et ce qu'il en dit.") : (r.full ? "Aucune différence de texte repérée." : "Aucun article modifié n'a été reconnu automatiquement. Ouvrez le document pour le lire.")}${r.ocr && r.items.length ? " Un des textes vient d'un scan : une petite différence peut être une erreur de lecture." : ""} Cette comparaison est automatique : vérifiez toujours sur les documents.</div>` +
+    r.items.map(i => `<div class="card diff"><h3>${esc(i.title)} <span class="tag">${i.kind}</span></h3>` +
+      (i.partial ? `${i.before ? `<div class="m">Texte du socle</div><p>${esc(i.before)}</p>` : ""}<div class="m">Ce que dit le texte récent (p. ${i.page})</div><p><ins>${esc(i.after)}</ins></p>`
+        : `<p>${wordDiff(i.before || "", i.after || "")}</p>`) + `</div>`).join("");
+  $("#sh-a").innerHTML = `<button class="btn ghost" id="cmpo">Ouvrir le socle</button><button class="btn ghost" id="cmpn">Ouvrir le texte récent</button>`;
+  $("#cmpo").onclick = () => openDoc(oldId, 1); $("#cmpn").onclick = () => openDoc(newId, 1);
+  openSheet();
+}
+// Correction manuelle de la date et du lien
+function openLink(id){
+  const d = IDX.docs.get(id); if (!d) return; closeSheet();
+  const others = [...IDX.docs.values()].filter(x => x.id !== id && families().roots.get(x.id) !== id).sort((a, b) => a.title.localeCompare(b.title));
+  $("#sh-t").textContent = d.title; $("#sh-m").textContent = d.name; $("#sh-b").style.whiteSpace = "normal";
+  $("#sh-b").innerHTML = `<div class="card"><h3>Date de l'accord</h3><div class="note">Elle décide de l'ordre : le plus ancien est le socle.</div><input type="date" id="lkdate" value="${esc(d.date)}"></div>
+    <div class="card"><h3>Ce document…</h3><select id="lk"><option value="auto">est classé automatiquement</option><option value="0">est un accord indépendant (socle)</option>
+    ${others.map(o => `<option value="${o.id}">modifie : ${esc(o.title)}${o.date ? " (" + fmtDate(o.date) + ")" : ""}</option>`).join("")}</select></div>`;
+  $("#lk").value = d.link === undefined || (d.link && !IDX.docs.has(d.link)) ? "auto" : String(d.link);
+  $("#sh-a").innerHTML = `<button class="btn" id="lksave">Enregistrer</button>`;
+  $("#lksave").onclick = async () => {
+    const u = {...IDX.docs.get(id)}, v = $("#lk").value, day = $("#lkdate").value;
+    if (v === "auto") delete u.link; else u.link = +v;
+    if (day !== u.date){ u.date = day; u.dateFixed = true; }
+    const t = tx(["docs"], "readwrite"); t.objectStore("docs").put(u); await done(t);
+    IDX.docs.set(id, u); resetLinks(); closeSheet(); drawDocs();
+  };
+  openSheet();
+}
+function familyState(d){
+  const f = families(), r = f.roots.get(d.id);
+  if (r === d.id){ const k = f.kids.get(d.id); return k ? `<div class="m">Socle, modifié par ${k.length} texte(s) plus récent(s)</div>` : ""; }
+  const base = IDX.docs.get(r);
+  return `<div class="m">↳ Modifie ou complète <button class="link" data-near="${r}">${esc(base.title)}</button> (${fmtDate(base.date) || "sans date"}) · ${esc(f.why(d.id))}</div>
+    <button class="btn ghost small" data-cmp="${r}:${d.id}">Voir ce qui change</button>`;
 }
 
 /* ------------------------------------------------------------ chargement / import */
@@ -553,7 +737,7 @@ function nearDocs(){
 async function saveText(doc, rawPages){
   const ocr = doc.ocr || {};
   const pages = rawPages.map(([n, s]) => [n, ocr[n]?.t ?? s]);
-  const upd = {...doc, date: detectDate(doc.name, pages), pages: pages.length, warning: "",
+  const upd = {...doc, date: doc.dateFixed ? doc.date : detectDate(doc.name, pages), pages: pages.length, warning: "",
     sig: signature(pages.map(p => p[1]).join("\n")), nchars: pages.reduce((a, p) => a + p[1].trim().length, 0),
     toRead: rawPages.filter(([n, , bad]) => bad && !ocr[n]).map(p => p[0])};
   const chunks = buildChunks(pages).map((c, seq) => ({...c, doc_id: doc.id, seq}));
@@ -563,7 +747,7 @@ async function saveText(doc, rawPages){
   const ids = await Promise.all(chunks.map(c => reqP(cs.add(c))));
   await done(t);
   if (IDX.docs.has(doc.id)) unindexDoc(doc.id);
-  nearCache = null; IDX.docs.set(doc.id, upd); chunks.forEach((c, i) => { c.id = ids[i]; indexChunk(c); }); finishIndex();
+  resetLinks(); IDX.docs.set(doc.id, upd); chunks.forEach((c, i) => { c.id = ids[i]; indexChunk(c); }); finishIndex();
   return upd;
 }
 async function removeDoc(id){
@@ -574,11 +758,113 @@ async function removeDoc(id){
   await done(t); unindexDoc(id);
 }
 
-/* ------------------------------------------------------------ lecture des scans (OCR, Tesseract)
-   Chaque page est nettoyée (ombres, contraste, redressement) avant d'être lue. Si la lecture est
-   mauvaise, d'autres réglages sont essayés (sens de la page, débruitage) et la meilleure est gardée. */
+/* ------------------------------------------------------------ lecteur principal (PP-OCRv6, réseau de neurones)
+   Exécuté dans un worker créé à partir d'un Blob : il hérite ainsi du verrou de confidentialité de la page.
+   Reçoit une page en gris, repère les lignes de texte, puis les lit une par une. */
+function readerWorker(){
+  let det, rec, letters, classes;
+  const T = (d, w, h) => new ort.Tensor("float32", d, [1, 3, h, w]);
+  // Redimensionne une zone de l'image en moyennant les pixels, et la normalise entre -1 et 1 sur trois canaux
+  function sample({w, g}, x0, y0, sw, sh, W, H){
+    const axis = (o, s, n) => Array.from({length:n}, (_, i) => {
+      const k = s / n, r = Math.max(1, k), c = o + (i + .5) * k - .5, a = Math.ceil(c - r), b = Math.floor(c + r), out = [];
+      let t = 0; for (let p = a; p <= b; p++){ const v = 1 - Math.abs(p - c) / r; if (v > 0){ out.push([p, v]); t += v; } }
+      return out.map(([p, v]) => [p, v / t]);
+    });
+    const X = axis(0, sw, W), Y = axis(y0, sh, H), rows = new Map(), out = new Float32Array(3 * W * H), h = g.length / w;
+    const row = y => {
+      let r = rows.get(y); if (r) return r;
+      r = new Float32Array(W); const o = Math.min(h - 1, Math.max(0, y)) * w;
+      for (let i = 0; i < W; i++){ let s = 0; for (const [p, v] of X[i]) s += v * g[o + Math.min(w - 1, Math.max(0, x0 + p))]; r[i] = s; }
+      rows.set(y, r); return r;
+    };
+    for (let j = 0; j < H; j++){
+      const o = j * W; for (const [p, v] of Y[j]){ const r = row(p); for (let i = 0; i < W; i++) out[o + i] += v * r[i]; }
+      for (const k of rows.keys()) if (k < Y[j][0][0]) rows.delete(k);
+      for (let i = 0; i < W; i++) out[o + i] = out[o + i] / 127.5 - 1;
+    }
+    out.copyWithin(W * H, 0, W * H); out.copyWithin(2 * W * H, 0, W * H);
+    return out;
+  }
+  async function findLines(im){
+    const k = 1280 / Math.min(im.w, im.h) , W = Math.max(32, Math.round(im.w * k / 32) * 32), H = Math.max(32, Math.round(im.h * k / 32) * 32);
+    const out = await det.run({[det.inputNames[0]]: T(sample(im, 0, 0, im.w, im.h, W, H), W, H)}), p = out[det.outputNames[0]].data;
+    const seen = new Uint8Array(W * H), stack = new Int32Array(W * H), boxes = [];
+    for (let s = 0; s < p.length; s++){
+      if (seen[s] || p[s] < .3) continue;
+      let n = 0, sum = 0, cnt = 0, x0 = W, x1 = 0, y0 = H, y1 = 0; stack[n++] = s; seen[s] = 1;
+      while (n){
+        const i = stack[--n], x = i % W, y = (i / W) | 0; sum += p[i]; cnt++;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        for (const [q, ok] of [[i - 1, x > 0], [i + 1, x < W - 1], [i - W, y > 0], [i + W, y < H - 1]]) if (ok && !seen[q] && p[q] >= .3){ seen[q] = 1; stack[n++] = q; }
+      }
+      const w = x1 - x0 + 1, h = y1 - y0 + 1; if (cnt < 12 || sum / cnt < .5 || Math.min(w, h) < 3) continue;
+      const m = w * h * 1.6 / (2 * (w + h));   // le réseau repère le cœur des lignes : on élargit
+      const a = Math.max(0, (x0 - m) * im.w / W), b = Math.max(0, (y0 - m) * im.h / H);
+      boxes.push({x: a, y: b, w: Math.min(im.w, (x1 + 1 + m) * im.w / W) - a, h: Math.min(im.h, (y1 + 1 + m) * im.h / H) - b});
+    }
+    return boxes;
+  }
+  async function readLine(im, b){
+    const W = Math.min(3200, Math.max(48, Math.round(48 * b.w / b.h)));
+    const out = await rec.run({[rec.inputNames[0]]: T(sample(im, Math.round(b.x), Math.round(b.y), b.w, b.h, W, 48), W, 48)});
+    const p = out[rec.outputNames[0]].data, n = p.length / classes; let t = "", last = 0, s = 0, c = 0;
+    for (let i = 0; i < n; i++){   // seuls les caractères français sont permis
+      const o = i * classes; let k = 0, v = p[o]; for (const j of letters.keys) if (p[o + j] > v){ v = p[o + j]; k = j; }
+      if (k && k !== last){ t += letters.map[k]; s += v; c++; } last = k;
+    }
+    return {t: t.trim(), c: c ? 100 * s / c : 0};
+  }
+  const turn = im => ({w: im.w, h: im.h, g: im.g.slice().reverse()});
+  // Ordre de lecture : ligne par ligne, ou colonne par colonne quand la page est imprimée en colonnes
+  function order(ls, width){
+    const rows = a => {
+      const out = [];
+      for (const l of [...a].sort((p, q) => p.y + p.h / 2 - q.y - q.h / 2)){
+        const r = out.find(r => Math.abs(r.m - l.y - l.h / 2) < .5 * Math.min(r.h, l.h)); if (r) r.a.push(l); else out.push({m: l.y + l.h / 2, h: l.h, a: [l]});
+      }
+      return out.sort((p, q) => p.m - q.m).map(r => r.a.sort((p, q) => p.x - q.x));
+    };
+    const x0 = Math.min(...ls.map(l => l.x)), x1 = Math.max(...ls.map(l => l.x + l.w)), mid = (x0 + x1) / 2, out = []; let part = [];
+    const flush = () => {
+      const L = part.filter(l => l.x + l.w / 2 < mid), R = part.filter(l => l.x + l.w / 2 >= mid);
+      const wide = a => a.length >= 5 && a.map(l => l.w).sort((p, q) => p - q)[a.length >> 1] > .33 * (x1 - x0);
+      out.push(...(wide(L) && wide(R) ? [...rows(L), ...rows(R)] : rows(part))); part = [];
+    };
+    for (const r of rows(ls)){ if (r.some(l => l.x < mid - .04 * width && l.x + l.w > mid + .04 * width)){ flush(); out.push(r); } else part.push(...r); }
+    flush(); return out;
+  }
+  async function read(im){
+    let boxes = await findLines(im);
+    if (!boxes.length) return {lines: []};
+    if (boxes.filter(b => b.h > 1.5 * b.w).length > boxes.length / 2) return {sideways: true};
+    const long = [...boxes].sort((a, b) => b.w / b.h - a.w / a.h).slice(0, 4), avg = async (m, bs) => { let s = 0; for (const b of bs) s += (await readLine(m, b)).c; return s / bs.length; };
+    const up = await avg(im, long);
+    if (up < 90){
+      const flip = b => ({...b, x: im.w - b.x - b.w, y: im.h - b.y - b.h}), t = turn(im);
+      if (await avg(t, long.map(flip)) > up + 5){ im = t; boxes = boxes.map(flip); }
+    }
+    const lines = [];
+    for (const b of boxes){ if (b.h > 2 * b.w && b.h > 60) continue; const r = await readLine(im, b); if (r.t && r.c >= 50) lines.push({...b, ...r}); }
+    return {lines: lines.length ? order(lines, im.w).map(r => r.map(l => [l.t, l.c])) : []};
+  }
+  onmessage = async ({data: m}) => {
+    try{
+      if (m.init){
+        importScripts(m.init.ort + "ort.wasm.min.js"); ort.env.wasm.wasmPaths = m.init.ort; ort.env.wasm.numThreads = 1; ort.env.logLevel = "error";
+        letters = {map: m.init.alphabet.lettres, keys: Object.keys(m.init.alphabet.lettres).map(Number)}; classes = m.init.alphabet.classes;
+        det = await ort.InferenceSession.create(m.init.det); rec = await ort.InferenceSession.create(m.init.rec); postMessage({ok: true});
+      } else postMessage(await read(m));
+    }catch(e){ postMessage({error: String(e.message || e)}); }
+  };
+}
+
+/* ------------------------------------------------------------ lecture des scans
+   Chaque page est nettoyée (ombres, contraste, redressement), puis lue par le lecteur principal. Si la fiabilité
+   est insuffisante, elle est débruitée et relue, puis confiée à un second lecteur (Tesseract). La meilleure est gardée. */
 const OCR = {running:false, stop:false, checking:""};
-const GOOD = 80, HARD = 70;   // fiabilité (%) : au-dessus de GOOD on s'arrête là ; sous HARD la page est signalée
+const READER = 2;              // version du lecteur : les pages lues par une version antérieure peuvent être relues
+const SURE = 97, HARD = 85;    // fiabilité (%) : au-dessus de SURE on s'arrête là ; sous HARD la page est signalée
 
 function toGray(cv){
   const w = cv.width, h = cv.height, d = cv.getContext("2d", {willReadFrequently:true}).getImageData(0, 0, w, h).data;
@@ -696,23 +982,52 @@ async function findRotation(worker, im){
   }
   return best;
 }
-async function readPage(worker, page){
-  const cv = await renderPage(page), im = flatten(toGray(cv)); free(cv);
+async function readPage(reader, page){
+  const cv = await renderPage(page); let im = flatten(toGray(cv)); free(cv);
   if (im.blank) return {t:"", c:100, blank:true};
-  let skew = skewAngle(im);
-  const attempt = async (img, deg) => { const c = toCanvas(img, deg), r = await recognize(worker, c); free(c); return r; };
-  let best = await attempt(im, skew);
-  if (best.c >= GOOD && best.good > 40) return best;
-  let rot = 0;
-  if (best.c < HARD || best.good <= 40){
-    rot = await findRotation(worker, im);
-    if (rot){
-      if (rot % 180){ const c = toCanvas(im, 90); skew = skewAngle(toGray(c)); free(c); }
-      const r = await attempt(im, rot + skew); if (r.good > best.good) best = r;
-    }
+  const straight = m => { const c = toCanvas(m, skewAngle(m)), g = toGray(c); free(c); return g; };
+  const pass = async m => {
+    const r = await reader.read(m); if (r.sideways) return r;
+    const w = r.lines.flat(), n = w.reduce((a, l) => a + l[0].length, 0);
+    return {t: tidy(r.lines.map(l => l.map(x => x[0]).join(" ")).join("\n")), c: Math.round(w.reduce((a, l) => a + l[1] * l[0].length, 0) / (n || 1))};
+  };
+  const words = r => wordStats(r.t).common;   // un texte bien lu contient plus de mots français courants
+  let page1 = straight(im), best = await pass(page1);
+  if (best.sideways){ const c = toCanvas(im, 90); im = toGray(c); free(c); page1 = straight(im); best = await pass(page1); }
+  if (best.sideways) best = {t:"", c:0};
+  // relecture débruitée ; à nombre de mots égal, la plus fiable l'emporte
+  if (best.c < SURE){ const r = await pass(median(median(page1))); if (!r.sideways && (words(r) > words(best) || (words(r) === words(best) && r.c > best.c))) best = r; }
+  if (best.c < HARD){
+    try{ const r = await secondReading(im); if (words(r) > words(best)) best = r; }
+    catch(e){ console.warn("second lecteur indisponible", e); }
   }
-  if (best.c < GOOD){ const r = await attempt(median(median(im)), rot + skew); if (r.good > best.good) best = r; }
   return best;
+}
+// Second lecteur (Tesseract), chargé seulement si une page résiste au premier
+let tess = null;
+async function secondReading(im){
+  const [worker] = await (tess ||= startWorkers(1).catch(e => { tess = null; throw e; }));
+  const attempt = async (img, deg) => { const c = toCanvas(img, deg), r = await recognize(worker, c); free(c); return r; };
+  const rot = await findRotation(worker, im), skew = rot % 180 ? 0 : skewAngle(im);
+  const a = await attempt(im, rot + skew), b = await attempt(median(median(im)), rot + skew);
+  return a.good >= b.good ? a : b;
+}
+async function startReaders(n){
+  const get = async (f, kind) => { const r = await fetch("lecteur/" + f); if (!r.ok) throw new Error("fichier " + f + " introuvable"); return r[kind](); };
+  const [det, rec, alphabet] = await Promise.all([get("PP-OCRv6_det_small.onnx", "arrayBuffer"), get("PP-OCRv6_rec_small.onnx", "arrayBuffer"), get("alphabet.json", "json")]);
+  const url = URL.createObjectURL(new Blob([`(${readerWorker})()`], {type:"text/javascript"})), out = [];
+  const ask = (w, msg, tr) => new Promise((res, rej) => {
+    w.onmessage = e => e.data.error ? rej(new Error(e.data.error)) : res(e.data);
+    w.onerror = e => rej(new Error(e.message || "lecteur interrompu")); w.postMessage(msg, tr || []);
+  });
+  try{
+    for (let i = 0; i < n; i++){
+      const w = new Worker(url); await ask(w, {init:{ort: ORT, det, rec, alphabet}});
+      out.push({read: im => { const g = im.g.slice(); return ask(w, {w: im.w, h: im.h, g}, [g.buffer]); }, terminate: () => w.terminate()});
+    }
+  }catch(e){ if (!out.length) throw e; }
+  finally{ URL.revokeObjectURL(url); }
+  return out;
 }
 
 async function startWorkers(n){
@@ -726,18 +1041,21 @@ async function startWorkers(n){
   return ws;
 }
 // Lit les pages illisibles des accords donnés (ou une seule page, à la demande)
+// Pages à lire, ou déjà lues par une version antérieure du lecteur
+const oldPages = d => Object.keys(d.ocr || {}).map(Number).filter(n => !d.ocr[n].kept && d.ocr[n].t && (d.ocr[n].v || 1) < READER);
+const queueSize = d => (d.toRead?.length || 0) + oldPages(d).length;
 async function runOcr(ids, onlyPage = 0){
   if (OCR.running) return;
   OCR.running = true; OCR.stop = false; $("#ocrstop").disabled = false;
-  const total = onlyPage ? 1 : ids.reduce((a, id) => a + (IDX.docs.get(id)?.toRead?.length || 0), 0);
+  const total = onlyPage ? 1 : ids.reduce((a, id) => a + (IDX.docs.has(id) ? queueSize(IDX.docs.get(id)) : 0), 0);
   let count = 0, workers = [], lock = null; const errs = [];
   const show = t => { $("#ocrmsg").textContent = t; if (onlyPage) $("#sh-m").textContent = t; };
   drawDocs(); if (onlyPage) $("#po").hidden = true;
-  show("Préparation de la lecture (la première fois, environ 5 Mo à télécharger)…"); $("#ocrbar").style.width = "0";
+  show("Préparation de la lecture (la première fois, environ 45 Mo à télécharger)…"); $("#ocrbar").style.width = "0";
   try{
     lock = await navigator.wakeLock?.request("screen").catch(() => null);
     const tablet = navigator.maxTouchPoints > 1;   // iPad : un seul lecteur, pour ménager la mémoire
-    workers = await startWorkers(tablet ? 1 : Math.max(1, Math.min(3, total, (navigator.hardwareConcurrency || 2) - 1)));
+    workers = await startReaders(tablet ? 1 : Math.max(1, Math.min(3, total, (navigator.hardwareConcurrency || 2) - 1)));
     for (const id of ids){
       if (OCR.stop) break;
       let d = IDX.docs.get(id); if (!d) continue;
@@ -745,25 +1063,29 @@ async function runOcr(ids, onlyPage = 0){
       try{
         const buf = await (await reqP(tx(["files"]).objectStore("files").get(id))).arrayBuffer();
         const raw = await pdfPages(buf), o = await openPdf(buf), read = {...d.ocr}; task = o.task;
-        const queue = onlyPage ? [onlyPage] : raw.filter(([n, , bad]) => bad && !read[n]).map(p => p[0]);
+        const redo = oldPages(d), queue = onlyPage ? [onlyPage] : raw.filter(([n, , bad]) => (bad && !read[n]) || redo.includes(n)).map(p => p[0]);
         await Promise.all(workers.map(async w => {
           while (queue.length && !OCR.stop){
             const n = queue.shift(); show(`Lecture ${Math.min(count + 1, total)}/${total} : ${d.title}, page ${n}…`);
             const page = await o.pdf.getPage(n), r = await readPage(w, page), old = raw[n - 1][1]; page.cleanup();
             // on garde l'ancien texte s'il est meilleur que la nouvelle lecture
             const keep = old.trim().length >= 80 && wordStats(old).common > wordStats(r.t).common;
-            read[n] = keep ? {t: old, c: 100, kept: true} : {t: r.t || old, c: r.blank || !r.t ? (r.blank ? 100 : 0) : r.c};
+            const prev = read[n];
+            if (keep) read[n] = {t: old, c: 100, kept: true};
+            else if (prev?.t && wordStats(prev.t).common > wordStats(r.t).common) read[n] = {...prev, v: READER};
+            else read[n] = {t: r.t || old, c: r.blank ? 100 : r.t ? r.c : 0, v: READER};
             if (onlyPage && keep) errs.push("le texte déjà présent est meilleur que la nouvelle lecture, il est conservé");
             count++; $("#ocrbar").style.width = 100 * count / total + "%";
           }
         }));
-        if (IDX.docs.has(id)) await saveText({...d, ocr: read}, raw);
+        if (IDX.docs.has(id)) await saveText({...IDX.docs.get(id), ocr: read}, raw);
       }catch(e){ errs.push(`${d.title} : ${e.message || e}`); }
       finally{ if (task) await task.destroy(); }
       drawDocs();
     }
   }catch(e){ errs.push("le module de lecture n'a pas pu démarrer (" + (e.message || e) + "). Vérifiez la connexion Internet."); }
-  await Promise.all(workers.map(w => w.terminate())); lock?.release();
+  workers.forEach(w => w.terminate());
+  if (tess){ const t = tess; tess = null; await t.then(ws => Promise.all(ws.map(w => w.terminate())), () => {}); } lock?.release();
   OCR.running = false; OCR.last = errs.length ? "⚠ " + errs.join(" · ") : `${count} page(s) lue(s).`;
   drawDocs(); render();
   if (onlyPage && viewer){ $("#sh-m").textContent = OCR.last; viewer.text = true; drawPage(); }
@@ -776,7 +1098,7 @@ async function checkOldDocs(){
     try{
       if (d.type !== "pdf"){
         const text = [...IDX.chunks.values()].filter(c => c.doc_id === d.id).map(c => c.text).join("\n");
-        d.sig = signature(text); nearCache = null;
+        d.sig = signature(text); resetLinks();
         if (IDX.docs.has(d.id)) await reqP(tx(["docs"], "readwrite").objectStore("docs").put(d));
         continue;
       }
@@ -799,19 +1121,19 @@ function readingState(d){
   const read = Object.values(d.ocr || {}).filter(r => r.t && !r.kept), hard = hardPages(d);
   if (read.length) h += `<div class="g">✓ ${read.length} page(s) lue(s) par OCR, fiabilité ${Math.round(read.reduce((a, r) => a + r.c, 0) / read.length)} %</div>`;
   const near = nearDocs().get(d.id);
-  if (near) h += `<div class="w">≈ Texte identique à ${pct(near[1])} à <button class="link" data-near="${near[0].id}">${esc(near[0].title)}</button> (${esc(facts(near[0]))}) : doublon à vérifier</div>`;
+  if (near && !(families().roots.get(d.id) === families().roots.get(near[0].id) && d.date !== near[0].date)) h += `<div class="w">≈ Texte identique à ${pct(near[1])} à <button class="link" data-near="${near[0].id}">${esc(near[0].title)}</button> (${esc(facts(near[0]))}) : doublon à vérifier</div>`;
   if (hard.length) h += `<div class="w">⚠ Lecture difficile, à vérifier : ${hard.slice(0, 12).map(n => `<button class="link" data-page="${n}">p. ${n}</button>`).join(", ")}${hard.length > 12 ? "…" : ""}</div>`;
   return h;
 }
 function drawOcrBox(){
-  const docs = [...IDX.docs.values()].filter(d => d.toRead?.length), n = docs.reduce((a, d) => a + d.toRead.length, 0);
+  const docs = [...IDX.docs.values()], fresh = docs.filter(d => d.toRead?.length), n = docs.reduce((a, d) => a + queueSize(d), 0), again = docs.reduce((a, d) => a + oldPages(d).length, 0);
   $("#ocrbox").hidden = !(OCR.running || OCR.checking || n || OCR.last);
   $("#ocrstop").hidden = $("#ocrbarbox").hidden = !OCR.running; $("#ocrgo").hidden = OCR.running || !n;
   if (OCR.running) return;
   $("#ocrgo").textContent = `Lire les ${n} page(s) scannée(s)`;
-  $("#ocrmsg").textContent = OCR.checking || [OCR.last, n ? `${docs.length} accord(s) contiennent des pages sans texte lisible. La lecture se fait sur cet appareil, rien n'est envoyé.` : ""].filter(Boolean).join(" ");
+  $("#ocrmsg").textContent = OCR.checking || [OCR.last, fresh.length ? `${fresh.length} accord(s) contiennent des pages sans texte lisible.` : "",
+    again ? `${again} page(s) déjà lue(s) peuvent être relues avec le nouveau lecteur, plus fiable.` : "", n ? "La lecture se fait sur cet appareil, rien n'est envoyé." : ""].filter(Boolean).join(" ");
 }
-
 
 /* ------------------------------------------------------------ IA locale (WebLLM / WebGPU) */
 const AI = {lib:null, engine:null, loading:false, model:null, f16:false, list:[]};
@@ -857,10 +1179,10 @@ async function loadAI(){
   AI.loading = false; $("#loadai").disabled = false; setMode(mode);
 }
 const SYS = `Tu es l'assistant RH interne. Réponds en français, brièvement et simplement, UNIQUEMENT à partir des extraits d'accords fournis, notés [S1], [S2]…
-Règles : mets la référence entre crochets après chaque information, par exemple [S2]. N'invente aucun chiffre, aucune date, aucune condition. Si l'information n'est pas dans les extraits, dis-le. Si un avenant ou un accord plus récent modifie une règle, signale-le.
+Règles : mets la référence entre crochets après chaque information, par exemple [S2]. N'invente aucun chiffre, aucune date, aucune condition. Si l'information n'est pas dans les extraits, dis-le. Le texte le plus ancien est le socle ; un texte plus récent le modifie ou le complète et prévaut sur les points qu'il change : donne alors la règle récente et signale l'ancienne.
 Format : commence par « En bref : » (1 à 3 phrases), puis au plus 5 puces de détail.`;
 async function aiAnswer(question, sources, onText){
-  const ctx = sources.map(s => `[S${s.n}] ${s.title}${s.date ? " (" + s.date + ")" : ""} — ${s.article} — p. ${s.page}\n${s.text.slice(0, 900)}`).join("\n\n");
+  const ctx = sources.map(s => `[S${s.n}] ${s.title}${s.date ? " (" + s.date + ")" : ""} — ${s.article} — p. ${s.page}${s.base ? ` — TEXTE PLUS RÉCENT, il prévaut sur ${s.base.title}` : ""}${s.mod?.length ? ` — TEXTE ANCIEN, modifié depuis par ${s.mod.map(m => m.title + " (" + m.date + ")").join(", ")}` : ""}\n${s.text.slice(0, 900)}`).join("\n\n");
   const stream = await AI.engine.chat.completions.create({
     stream:true, temperature:0.1, max_tokens:600,
     messages:[{role:"system", content:SYS}, {role:"user", content:`Extraits des accords :\n\n${ctx}\n\n=====\nQuestion : ${question}`}],
@@ -898,6 +1220,8 @@ function renderMsg(h, idx){
   const tag = h.mode ? `<span class="tag">${h.mode === "ia" ? "Synthèse IA" : "Extraits"}</span>` : "";
   const hits = (h.sources || []).map(s => `<div class="hit" data-msg="${idx}" data-n="${s.n}">
     <div class="t">${h.mode === "ia" ? `<span class="n">S${s.n}</span>` : ""}${esc(s.title)}</div><div class="m">${esc(meta(s))}</div>
+    ${s.base ? `<div class="m">↳ Texte plus récent, modifie ou complète ${esc(s.base.title)} (${fmtDate(s.base.date) || "sans date"})${s.also ? `. Passage repris à l'identique du texte du ${esc(s.also)}` : ""}</div>` : ""}
+    ${(s.mod || []).map(m => `<div class="w">⚠ Modifié depuis par ${esc(m.title)} (${fmtDate(m.date) || "sans date"}) : ${esc(m.what)}. <button class="link" data-cmp="${s.doc_id}:${m.id}">Voir ce qui change</button></div>`).join("")}
     <div class="x">${(s.snippet || [[s.text.slice(0, 300), false]]).map(([t, on]) => on ? `<mark>${esc(t)}</mark>` : esc(t)).join("")}</div></div>`).join("");
   const refs = hits ? (h.mode === "ia" ? `<div class="note" style="margin-top:14px;font-weight:600">Références</div>` : "") + hits : "";
   return `<div class="msg bot" data-idx="${idx}"><div class="bubble">${tag}<div class="ans">${md(h.content)}</div>${refs}</div></div>`;
@@ -930,11 +1254,12 @@ async function ask(question){
   const prevQ = [...history].reverse().find(h => h.role === "user")?.content;
   history.push({role:"user", content:question}); render();
   const queries = expandQuery(question); if (prevQ) queries.push(prevQ.slice(0, 200) + " " + question);
-  const found = search(queries, mode === "ia" ? 5 : 15, mode === "ia" ? 3 : 4);
+  const max = mode === "ia" ? 5 : 15, found = applyFamilies(search(queries, max, mode === "ia" ? 3 : 4), max);
   const stems = [...new Set(queries.flatMap(tokens))];
-  const sources = found.map((c, i) => {
+  const sources = found.map(({c, mod, also}, i) => {
     const d = IDX.docs.get(c.doc_id) || {};
-    return {n:i + 1, doc_id:c.doc_id, title:d.title, date:d.date, article:c.article, page:c.page, text:c.text, snippet:snippet(c.text, stems)};
+    const base = isAmendment(d) ? IDX.docs.get(families().roots.get(d.id)) : null;
+    return {mod, base: base && {id:base.id, title:base.title, date:base.date}, also: also && fmtDate(also.date), n:i + 1, doc_id:c.doc_id, title:d.title, date:d.date, article:c.article, page:c.page, text:c.text, snippet:snippet(c.text, stems)};
   });
   let entry;
   if (!sources.length){
@@ -993,8 +1318,7 @@ async function openDoc(docId, page){
   } else {
     const chunks = [...IDX.chunks.values()].filter(c => c.doc_id === docId).sort((a, b) => a.seq - b.seq);
     $("#sh-b").style.whiteSpace = "pre-wrap"; $("#sh-a").innerHTML = "";
-    let txt = "", lastEnd = "";
-    for (const c of chunks){ let t = c.text; if (lastEnd && t.startsWith(lastEnd)) t = t.slice(lastEnd.length); txt += (txt ? "\n" : "") + t; lastEnd = c.text.slice(-OVERLAP); }
+    const txt = joinChunks(chunks).map(l => l[0]).join("\n");
     $("#sh-b").textContent = txt;
   }
 }
@@ -1032,9 +1356,12 @@ function drawDocs(){
   const docs = [...IDX.docs.values()].sort((a, b) => (b.date || "0").localeCompare(a.date || "0") || a.title.localeCompare(b.title));
   const list = docs.filter(d => !f || norm(d.title + " " + d.name).includes(f));
   $("#docnote").textContent = `${docs.length} accord(s) · ${IDX.chunks.size} passages indexés`;
-  $("#doclist").innerHTML = list.map(d => `<div class="doc" data-id="${d.id}"><span class="ico">${esc((d.type || "").toUpperCase())}</span>
-    <span><div class="t">${esc(d.title)}</div><div class="m">${esc([fmtDate(d.date), d.pages + " p.", d.name].filter(Boolean).join(" · "))}</div>
-    ${readingState(d)}</span><button class="del" data-del="${d.id}" aria-label="Supprimer">🗑</button></div>`).join("")
+  // chaque socle est suivi de ses textes plus récents, du plus ancien au plus récent
+  const f2 = families(), shown = new Set(list.map(d => d.id)), tree = [];
+  for (const d of docs) if (f2.roots.get(d.id) === d.id) tree.push(...[d, ...(f2.kids.get(d.id) || [])].filter(x => shown.has(x.id)));
+  $("#doclist").innerHTML = tree.map(d => `<div class="doc${isAmendment(d) ? " kid" : ""}" data-id="${d.id}"><span class="ico">${esc((d.type || "").toUpperCase())}</span>
+    <span><div class="t">${esc(d.title)}</div><div class="m">${esc([fmtDate(d.date), d.pages + " p.", d.name].filter(Boolean).join(" · "))} · <button class="link" data-link="${d.id}">Date et lien</button></div>
+    ${familyState(d)}${readingState(d)}</span><button class="del" data-del="${d.id}" aria-label="Supprimer">🗑</button></div>`).join("")
     || `<div class="note">Aucun accord pour l'instant.</div>`;
   drawOcrBox();
 }
@@ -1090,6 +1417,7 @@ $("#nav").addEventListener("click", e => {
 $("#newchat").onclick = () => { if (!busy){ history = []; saveChat(); render(); } };
 $("#thread").addEventListener("click", e => {
   const ex = e.target.closest("[data-ex]"); if (ex){ ask(ex.dataset.ex); return; }
+  const cp = e.target.closest("[data-cmp]"); if (cp){ openCompare(...cp.dataset.cmp.split(":").map(Number)); return; }
   const c = e.target.closest(".cite, .hit"); if (!c) return;
   const idx = Number(c.dataset.msg ?? c.closest(".msg")?.dataset.idx);
   const s = history[idx]?.sources?.find(x => String(x.n) === c.dataset.n); if (s) showExcerpt(s);
@@ -1098,6 +1426,8 @@ $("#doclist").addEventListener("click", e => {
   const del = e.target.closest("[data-del]");
   if (del){ e.stopPropagation(); confirmBtn(del, "Confirmer ?", async () => { await removeDoc(+del.dataset.del); drawDocs(); status(); }); return; }
   const rd = e.target.closest("[data-read]"); if (rd){ runOcr([+rd.dataset.read]); return; }
+  const cp = e.target.closest("[data-cmp]"); if (cp){ openCompare(...cp.dataset.cmp.split(":").map(Number)); return; }
+  const lk = e.target.closest("[data-link]"); if (lk){ openLink(+lk.dataset.link); return; }
   const nr = e.target.closest("[data-near]"); if (nr){ openDoc(+nr.dataset.near, 1); return; }
   const pg = e.target.closest("[data-page]"); if (pg){ openDoc(+pg.closest(".doc").dataset.id, +pg.dataset.page); return; }
   const d = e.target.closest(".doc"); if (d) openDoc(+d.dataset.id, 1);
@@ -1106,7 +1436,7 @@ $("#importreport").addEventListener("click", e => { const b = e.target.closest("
   const rm = e.target.closest("[data-rm]");
   if (rm) confirmBtn(rm, "Confirmer la suppression ?", async () => { await removeDoc(+rm.dataset.rm); rm.replaceWith("Ancien supprimé."); drawDocs(); status(); });
 });
-$("#ocrgo").onclick = () => runOcr([...IDX.docs.values()].filter(d => d.toRead?.length).map(d => d.id));
+$("#ocrgo").onclick = () => runOcr([...IDX.docs.values()].filter(queueSize).map(d => d.id));
 $("#ocrstop").onclick = () => { OCR.stop = true; $("#ocrstop").disabled = true; $("#ocrmsg").textContent = "Arrêt après la page en cours…"; };
 $("#sh-x").onclick = closeSheet; $("#sheetbg").onclick = closeSheet;
 $("#modes").onclick = e => { const b = e.target.closest("button[data-mode]"); if (b) setMode(b.dataset.mode); };
