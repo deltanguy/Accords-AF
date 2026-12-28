@@ -140,6 +140,7 @@
         <div class="bar" id="ocrbarbox" hidden><i id="ocrbar"></i></div>
         <button class="btn small" id="ocrgo">Lire les scans</button>
         <button class="btn ghost small" id="fixgo" hidden>Corriger</button>
+        <button class="btn ghost small" id="wordgo" hidden>Mots répétés</button>
         <button class="btn ghost small" id="ocrstop" hidden>Arrêter</button>
       </div>
       <div id="doclist"></div>
@@ -818,14 +819,17 @@ function readerWorker(){
   async function readLine(im, b){
     const W = Math.min(3200, Math.max(48, Math.round(48 * b.w / b.h)));
     const out = await rec.run({[rec.inputNames[0]]: T(sample(im, Math.round(b.x), Math.round(b.y), b.w, b.h, W, 48), W, 48)});
-    const p = out[rec.outputNames[0]].data, n = p.length / classes; let t = "", last = 0, s = 0, c = 0, m = 1, at = 0, word = [1];
+    const p = out[rec.outputNames[0]].data, n = p.length / classes; let t = "", last = 0, s = 0, c = 0, m = 1, at = 0, pc = [], alt = {};
     for (let i = 0; i < n; i++){   // seuls les caractères français sont permis
       const o = i * classes; let k = 0, v = p[o]; for (const j of letters.keys) if (p[o + j] > v){ v = p[o + j]; k = j; }
-      if (k && k !== last){ if (letters.map[k] === " ") word.push(1); else word[word.length - 1] = Math.min(v, word[word.length - 1]);
+      if (k && k !== last){ if (v < .97 && /\p{L}/u.test(letters.map[k])){   // autres lettres possibles d'après l'image
+          const a = letters.keys.filter(j => j !== k && p[o + j] > .01 && /\p{L}/u.test(letters.map[j])).sort((x, y) => p[o + y] - p[o + x]).slice(0, 4);
+          if (a.length) alt[t.length] = [...new Set(a.map(j => letters.map[j].normalize("NFD")[0].toLowerCase()))].join(""); }
+        pc.push(v);
         if (v < m && (/[\p{L}\d%€]/u.test(letters.map[k]) || (/\d$/.test(t) && letters.map[k] !== " "))){ m = v; at = t.length; } t += letters.map[k]; s += v; c++; } last = k;
     }
     const a = t.lastIndexOf(" ", at) + 1, z = (t.indexOf(" ", at) + 1 || t.length + 1) - 1, lead = t.length - t.trimStart().length;
-    return {t: t.trim(), c: c ? 100 * s / c : 0, m: 100 * m, words: word, a: Math.max(0, a - lead), z: Math.max(0, z - lead)};
+    return {t: t.trim(), c: c ? 100 * s / c : 0, m: 100 * m, pc: pc.slice(lead, lead + t.trim().length), alt: lead ? null : alt, a: Math.max(0, a - lead), z: Math.max(0, z - lead)};
   }
   const turn = im => ({w: im.w, h: im.h, g: im.g.slice().reverse()});
   // Ordre de lecture : ligne par ligne, ou colonne par colonne quand la page est imprimée en colonnes
@@ -847,6 +851,7 @@ function readerWorker(){
     flush(); return out;
   }
   async function read(im){
+    if (im.boxes){ const lines = []; for (const b of im.boxes) lines.push(await readLine(im, b)); return {lines}; }
     let boxes = await findLines(im), flipped = false;
     if (!boxes.length) return {lines: []};
     if (boxes.filter(b => b.h > 1.5 * b.w).length > boxes.length / 2) return {sideways: true};
@@ -1015,7 +1020,7 @@ async function readPage(reader, page){
   }
   const {img, ...page2} = best; best = page2;
   await verifyLines(best, img);
-  if (best.l){ best.l.forEach(l => delete l.words); best.t = composeText(best.l); best.c = pageConf(best.l); }
+  if (best.l){ best.t = composeText(best.l); best.c = pageConf(best.l); }
   if (!best.l?.some(l => isDoubtful(l) || l.o)) delete best.l;   // rien à vérifier : le texte suffit
   return best;
 }
@@ -1107,6 +1112,7 @@ function fixerButtons(){
 }
 async function settleFragment(el, state){
   if (el.dataset.done || !shown()) return; el.dataset.done = 1;
+  const was = IDX.docs.get(fixer.id).ocr[fixer.page].l[+el.dataset.i].t;
   const i = +el.dataset.i, v = el.querySelector("textarea").value.replace(/\s+/g, " ").trim();
   await fixPage(o => {
     o.l = o.l.map((l, k) => k === i ? {...l, t: v, s: state === 2 || !v ? 2 : 1, o: undefined} : l);
@@ -1114,88 +1120,324 @@ async function settleFragment(el, state){
   });
   const nx = [...document.querySelectorAll("#sh-b .frag")].find(e => !e.dataset.done);
   el.classList.add("done"); if (nx){ nx.querySelector("textarea").focus(); nx.scrollIntoView({block:"center", behavior:"smooth"}); }
+  if (state === 1 && v){ const got = await learn(was, v); if (got.size && await spread(got) && shown()){   // la même correction vaut ailleurs
+    const l = IDX.docs.get(fixer.id).ocr[fixer.page].l || [];
+    for (const e of document.querySelectorAll("#sh-b .frag")) if (!e.dataset.done && !(l[+e.dataset.i] && isDoubtful(l[+e.dataset.i]))){ e.dataset.done = 1; e.classList.add("done"); } } }
   if (!fixer) return;
   const d = IDX.docs.get(fixer.id); $("#sh-m").textContent = `Page ${fixer.page} / ${fixer.pdf.numPages} · ${doubtCount(d)} fragment(s) à vérifier dans cet accord`; fixerButtons();
   if (!nx) ($("#fxnext") || $("#fxdoc") || $("#fxend")).focus();   // Entrée passe à la page suivante
 }
 
 /* ------------------------------------------------------------ contre-lecture automatique
-   Chaque ligne douteuse, ou contenant un mot inconnu, est relue par un second lecteur très différent du premier.
-   Un mot n'est remplacé que si l'image a été lue ainsi par l'un des deux ET que le dictionnaire tranche.
-   Un nombre n'est jamais choisi automatiquement : si les deux lecteurs diffèrent, la ligne reste à vérifier.
-   État s = 3 : ligne confirmée ou corrigée automatiquement ; o = texte d'avant la correction. */
-let dico = null;
-const loadDico = () => dico ||= fetch(DICO).then(r => { if (!r.ok) throw new Error("dictionnaire indisponible"); return r.json(); })
-  .then(a => ({words: new Set(a.map(lig)), bare: new Set(a.map(w => norm(lig(w))))})).catch(e => { dico = null; throw e; });
-const lig = w => w.toLowerCase().replace(/œ/g, "oe").replace(/æ/g, "ae");
-const parts = w => lig(w).replace(/[’']/g, "'").match(/[\p{L}\d]+/gu) || [];
+   1. Chaque mot est cherché dans le dictionnaire, puis dans le vocabulaire des accords eux-mêmes (sigles, noms).
+   2. Un mot inconnu est corrigé si une lettre ressemblante (c/e, rn/m, l/i…), un espace manquant ou un accent donne un mot
+      français, choisi selon sa fréquence et ses voisins. La correction n'est retenue que si elle domine nettement les autres.
+   3. S'il reste un doute, un second lecteur relit l'image de la ligne.
+   Les chiffres d'un nombre ne sont jamais modifiés : un nombre mal lu est toujours soumis à l'utilisateur.
+   État s = 3 : ligne confirmée ou corrigée automatiquement ; o = texte d'avant ; q = mots restés douteux. */
+const PASS = 2;   // version de la contre-lecture : les fragments traités par une version antérieure sont revus
+const lig = w => w.toLowerCase().replace(/œ/g, "oe").replace(/æ/g, "ae").replace(/’/g, "'");
+const bareOf = w => norm(lig(w));
 const digits = s => (s.match(/\d+(?:[.,]\d+)*/g) || []).join(" ");
-const SMALL_WORDS = new Set("a y l d j c m n s t qu à ô".split(" "));
-// Mots déjà rencontrés dans les accords qui ont un vrai texte (noms propres, sigles, vocabulaire maison)
-let houseWords = null;
-function house(){
-  if (houseWords) return houseWords; const n = new Map();
-  for (const c of IDX.chunks.values()) if (!IDX.docs.get(c.doc_id)?.ocr) for (const w of new Set(parts(c.text))) n.set(w, (n.get(w) || 0) + 1);
-  return houseWords = new Set([...n].filter(x => x[1] > 1).map(x => x[0]));
+let dico = null, LM = {uni:new Map(), bi:new Map(), total:1};
+const loadDico = () => dico ||= Promise.all([fetch(DICO).then(r => r.ok ? r.json() : Promise.reject(new Error("dictionnaire indisponible"))),
+    fetch("lecteur/frequences.txt").then(r => r.ok ? r.text() : Promise.reject(new Error("fréquences indisponibles")))]).then(([list, freq]) => {
+  const D = {words:new Set(list.map(lig)), bare:new Map(), freq:new Map()};
+  for (const w of EXTRA_WORDS) D.words.add(w);
+  for (const line of freq.split("\n")){ const [cb, ...ws] = line.split(" "); if (cb === "+"){ D.names = new Set(ws); continue; }   // noms propres et sigles courants
+    for (const w of ws) D.freq.set(w, -cb * .0230259); }   // centibels → logarithme
+  for (const w of EXTRA_WORDS) D.freq.set(w, -12);
+  for (const w of D.words){ const b = norm(w); D.bare.has(b) ? D.bare.get(b).push(w) : D.bare.set(b, [w]); }
+  return D;
+}).catch(e => { dico = null; throw e; });
+// Mots habituels des accords d'entreprise : favorisés quand il faut choisir
+const DOMAIN = new Set(`accord accords avenant avenants article articles annexe annexes chapitre titre préambule alinéa entreprise société groupe établissement direction directeur directrice salarié salariés salariée salariées
+  personnel personnels cadre cadres agent agents navigant navigants commercial commerciaux technique équipage équipages vol vols escale rotation rotations découcher horaire horaires heure heures jour jours semaine semaines mois année années
+  travail temps durée repos congé congés absence absences maladie maternité paternité ancienneté rémunération salaire salaires prime primes indemnité indemnités forfaitaire majoration majorations majorée majorées majoré majorés supplémentaire supplémentaires
+  montant montants plafond euros brut brute net mensuel mensuelle mensuels annuel annuelle annuels hebdomadaire hebdomadaires quotidien quotidienne semestre trimestre échelon échelons niveau classe classification coefficient qualification emploi emplois poste postes fonction fonctions
+  organisation organisations syndicale syndicales syndicat représentant représentants représentative représentatives signataire signataires partie parties négociation négociations commission comité suivi réunion réunions présent présente dispositions disposition modalités modalité
+  application applicable applicables bénéficie bénéficient bénéficier bénéficiaires conditions condition demande limite délai délais compter date signature vigueur dépôt publicité révision dénonciation formation retraite prévoyance santé sécurité télétravail astreinte astreintes
+  compensateur compensatrice compensation remboursement remboursés frais transport hébergement restauration contrat contrats indéterminée déterminée partiel plein maintien calcul décompte cas ainsi conformément notamment mesure mesures égalité professionnelle professionnel professionnels code loi légales légale légal
+  procédure information consultation employeur activité activités service services période périodes effectif effectifs départ départs congédiement licenciement mutation reclassement intéressement participation épargne`.split(/\s+/));
+const EXTRA_WORDS = "prud mme mlle mr dr rtt présentielle présentielles calendaire calendaires télétravaillé télétravaillée télétravaillés télétravaillées télétravailler télétravailleur télétravailleurs badgeage annualisation proratisé proratisée proratisés proratisées proratisation intéressement forfaitisé forfaitisée monétisation extralégal extralégale extralégales référent référente cotisable défiscalisé présentiel distanciel".split(" ");
+// Mots et corrections appris de l'utilisateur
+const learned = {words:new Set(pref.get("mots", [])), fix:new Map(pref.get("corrections", []))};
+const saveLearned = () => { pref.set("mots", [...learned.words]); pref.set("corrections", [...learned.fix]); };
+const PHRASES = `le présent accord. temps partiel. temps plein. commission de suivi. comité de suivi. les frais de transport. les frais d'hébergement. dans la limite de. à compter de sa signature. à compter du. entrée en vigueur. en vigueur le. arrêt de travail. arrêt maladie.
+  il peut être. il pourra être révisé. ne peut être. ne pas avoir. peuvent être. doit être. dûment justifié. l'une des parties. les parties signataires. les organisations syndicales représentatives. d'une part. d'autre part. il a été convenu ce qui suit. droit à la déconnexion.
+  à la demande de. de la société. de l'entreprise. de l'établissement. au titre de. dans le cadre de. en cas de. en application de. conformément à l'article. sous réserve de. code du travail. durée du travail. contrat à durée indéterminée. fait à. le montant de. la durée de. premier jour du mois. par jour. par mois.`;
+// Vocabulaire et suites de deux mots des accords déjà importés
+async function buildLM(){
+  const m = {uni:new Map(), bi:new Map(), total:1}, chunks = [...Array(3).fill({text: PHRASES}), ...[...IDX.chunks.values()].sort((a, b) => !!IDX.docs.get(a.doc_id)?.ocr - !!IDX.docs.get(b.doc_id)?.ocr)];
+  for (const [i, c] of chunks.entries()){
+    let prev = ""; for (const w of lig(c.text).match(/[\p{L}]+|\d+/gu) || []){
+      m.uni.set(w, (m.uni.get(w) || 0) + 1); if (prev){ const k = prev + " " + w; m.bi.set(k, (m.bi.get(k) || 0) + 1); } prev = w; m.total++; }
+    if (i % 300 === 299) await new Promise(r => setTimeout(r));   // laisse l'écran répondre
+    if (m.total > 1.5e6) break;
+  }
+  LM = m;
 }
-const knownPart = (p, D) => /^\d+(er|re|e|eme|ème|h\d*)?$/.test(p) || SMALL_WORDS.has(p) || (p.length > 1 && !/\d/.test(p) && (D.words.has(p) || house().has(p)));
-const known = (w, D) => parts(w).every(p => knownPart(p, D));
+let lmReady = null;
+const prepareWords = async () => { const D = await loadDico(); await (lmReady ||= buildLM()); return D; };
+const logP = (w, D) => Math.log(.5 * Math.exp(D.freq.get(w) ?? (D.words.has(w) ? -17 : -25)) + (DOMAIN.has(w) ? 8e-5 : 0) + .5 * (LM.uni.get(w) || 0) / (LM.total + 5e4));
+const near2 = (a, b) => { const n = a && b && LM.bi.get(a + " " + b); return n ? Math.log(1 + 200 * n / ((LM.uni.get(a) || 0) + 20)) : 0; };
+const LONE = new Set("a y l d j c m n s t à ô".split(" "));
+const isWord = (p, D) => p.length === 1 ? LONE.has(p) : D.words.has(p) || learned.words.has(p) || p === "qu" || p === "lorsqu" || p === "puisqu" || p === "jusqu" || p === "quelqu";
+const ROMANS = /^[IVX]+$/;
+// Mots lus à la place d'un autre, impossibles dans un accord (tutoiement, fragments)
+const MISREAD = {ta:"la", te:"le", tes:"les", ie:"le", ia:"la", ies:"les", ka:"la", er:"et", cle:"de", aes:"des", clu:"du", clans:"dans", dcs:"des", lcs:"les", ct:"et", lc:"le", dc:"de", fe:"le", el:"et", tu:"du", cn:"en", "àl":"à l"};
+const NUM = /^\d+(?:[.,]\d+)*(?:er|ers|re|ère|res|e|es|eme|ème|èmes|nd|nde|h|h\d+|mn|min|km|j|k|m|ans)?$/i;
+// Vrai si chaque mot est connu (majuscules sans accents admises)
+const known = (w, D) => (lig(w).match(/[\p{L}\d]+/gu) || []).every(p => NUM.test(p) || isWord(p, D) || (p.length > 1 && w === w.toUpperCase() && D.bare.has(norm(p))));
 function distance(a, b){
   let r = Array.from({length: b.length + 1}, (_, i) => i);
   for (let i = 1; i <= a.length; i++){ const q = [i]; for (let j = 1; j <= b.length; j++) q[j] = Math.min(r[j] + 1, q[j - 1] + 1, r[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); r = q; }
   return r[b.length];
 }
-// Rapproche deux lectures d'une même ligne : {t: texte retenu, sure: tout est tranché}
-// conf : fiabilité de chaque mot de p, pour départager deux mots qui existent tous les deux
+// Lettres et groupes de lettres qui se ressemblent une fois imprimés
+const ALIKE = {}; for (const g of "ceo aeo ou iltjfr1!| nurh hbk vyu gqy9 sa5 mnw o0dq b86 ltf pn xk z2 rt cg".split(" ")) for (const a of g) for (const b of g) if (a !== b) (ALIKE[a] ||= new Set()).add(b);
+const GROUPS = [["rn","m"],["m","rn"],["in","m"],["m","in"],["ni","m"],["m","ni"],["cl","d"],["d","cl"],["li","h"],["h","li"],["ii","u"],["u","ii"],["il","u"],["u","il"],["ri","n"],["n","ri"],["nn","m"],["m","nn"],["vv","w"],["ti","n"],["n","ti"],["fi","h"],["ii","n"]];
+const AZ = "abcdefghijklmnopqrstuvwxyz";
+const candCache = new Map();
+// Mots du dictionnaire proches de w (sans accents) : Map mot → coût. alt : autres lettres vues par le lecteur, par position
+function closeWords(w, D, alt){
+  if (!alt && candCache.has(w)) return candCache.get(w);
+  const max = w.length < 4 ? .5 : w.length < 5 ? .6 : w.length < 8 ? 1 : 1.5, found = new Map(), seen = new Map([[w, 0]]);
+  const put = (s, c, next) => { if (c > max || (seen.get(s) ?? 9) <= c) return; seen.set(s, c); if (s.length > 1 && D.bare.has(s)) found.set(s, c); next?.push([s, c]); };
+  const edit = (s, c, cheap, next, a) => {
+    for (const [x, y] of GROUPS) for (let i = s.indexOf(x); i >= 0; i = s.indexOf(x, i + 1)) put(s.slice(0, i) + y + s.slice(i + x.length), c + .45, next);
+    for (let i = 0; i < s.length; i++){
+      const L = s.slice(0, i), R = s.slice(i + 1), letter = AZ.includes(s[i]);
+      if (a?.[i]) for (const ch of a[i]) put(L + ch + R, c + .2, next);
+      for (const ch of ALIKE[s[i]] || []) if (AZ.includes(ch)) put(L + ch + R, c + .45, next);
+      if (!letter || s[i] === s[i - 1]) put(L + R, c + .5, next);
+      put(L + s[i] + s[i] + R, c + .5, next);
+      if (!cheap){ for (const ch of AZ) put(L + ch + R, c + 1, next); put(L + R, c + 1.2, next); }
+    }
+    if (!cheap) for (let i = 0; i <= s.length; i++) for (const ch of AZ) put(s.slice(0, i) + ch + s.slice(i), c + ("iltrfj".includes(ch) ? .6 : .8), next);
+  };
+  const first = []; edit(w, 0, false, first, alt);
+  if (w.length >= 5 && ![...found.values()].some(c => c <= .5)) for (const [s, c] of first) if (c <= 1) edit(s, c, true, null);
+  if (!alt) candCache.set(w, found); return found;
+}
+// Découpe un mot collé en mots fréquents : « ensembledes » → « ensemble des »
+function splitWords(w, D){
+  if (w.length < 5 || !/^\p{L}+$/u.test(w)) return null;
+  const best = [{s:0, a:[]}], form = x => D.words.has(x) ? x : (D.bare.get(x) || []).slice().sort((a, b) => logP(b, D) - logP(a, D))[0];
+  for (let j = 1; j <= w.length; j++) for (let i = Math.max(0, j - 20); i < j; i++){
+    if (!best[i]) continue; const x = w.slice(i, j); if (x.length === 1 && x !== "à") continue;
+    const f = form(x), p = f ? logP(f, D) : -99; if (p < (x.length < 3 ? -7.5 : x.length < 5 ? -9.5 : -14)) continue;
+    const s = best[i].s + p + (i ? 4 : 0); if (!best[j] || s > best[j].s) best[j] = {s, a:[...best[i].a, f]};
+  }
+  const r = best[w.length]; return r && r.a.length > 1 && r.a.length < 5 ? r : null;
+}
+const recase = (src, w) => src.length > 1 && src === src.toUpperCase() && /\p{L}/u.test(src) ? (src === norm(src).toUpperCase() ? norm(w) : w).toUpperCase() : /^\p{Lu}/u.test(src) ? w[0].toUpperCase() + w.slice(1) : w;
+// Examine un mot. ctx : {prev, next, conf (0 à 1), alt, start, seen(mot) : lu pareil par le second lecteur}
+function resolveWord(p, D, ctx){
+  const ok = t => ({t, ok:true}), doubt = t => ({t, ok:false}), low = lig(p);
+  if (/^1(er|ers|re|ère)$/i.test(p) || ROMANS.test(p)) return ok(p);
+  if (NUM.test(p)) return ctx.conf < .7 && !ctx.seen(p) ? {t:p, ok:false, num:true} : ok(p);
+  if (MISREAD[low] && p !== p.toUpperCase() && !learned.words.has(low) && !/^\d+$/.test(ctx.prev || "")) return ok(recase(p, MISREAD[low]));
+  if (learned.fix.has(low)) return ok(recase(p, learned.fix.get(low)));
+  if (/\d/.test(p)){
+    if (/^\p{Lu}{1,5}\d+\p{Lu}?$/u.test(p)) return ctx.conf < .7 && !ctx.seen(p) ? {t:p, ok:false, num:true} : ok(p);   // A320, L2232
+    let m = /^(\p{L}{2,})(\d[\d.,]*)$/u.exec(p) || /^(\d[\d.,]*)(\p{L}{2,})$/u.exec(p);   // espace manquant : « article25 », « 25euros »
+    if (m){ const w = /\d/.test(m[1]) ? m[2] : m[1]; if (isWord(lig(w), D) && logP(lig(w), D) > -13){ const r = ok(m[1] + " " + m[2]); if (ctx.conf < .6 && !ctx.seen(digits(p))) { r.ok = false; r.num = true; } return r; } }
+    if ((p.match(/\d/g) || []).length > 1 || p.length < 4) return {t:p, ok: ctx.seen(p), num:true};
+  }
+  const b = bareOf(p), upper = p.length > 1 && p === p.toUpperCase(), name = !upper && /^\p{Lu}/u.test(p) && !ctx.start, count = LM.uni.get(low) || 0;
+  const value = (w, cost) => logP(w, D) + near2(ctx.prev, w) + near2(w, ctx.next) - 5 * cost + (ctx.other?.(w) ? 3.5 : 0);
+  const options = () => {
+    const l = []; for (const [s, c] of closeWords(b, D, ctx.alt)) for (const f of D.bare.get(s)) l.push([f, value(f, c + (s === f || low !== b ? 0 : .1)), c]);
+    for (const f of D.bare.get(b) || []) if (f !== low) l.push([f, value(f, .1), .1]);
+    // apostrophe lue comme une lettre ou perdue : « rarticle », « dun »
+    if (b.length > 3) for (const [q, re] of [["l'", /^[lrtfij1](?=[aeiouyh])/], ["d'", /^[dcao](?=[aeiouyh])/], ["n'", /^n(?=[aeiouyh])/], ["qu'", /^qu(?=[aeiouyh])/], ["s'", /^s(?=[aeiouyh])/]]) if (re.test(b)){
+      const x = b.replace(re, ""), c = b[0] === q[0] ? .2 : .45; for (const [y, e] of [[x, 0], ...(x.length > 4 ? closeWords(x, D) : [])]) if (e <= .6) for (const f of x.length > 1 && D.bare.get(y) || []) l.push([q + f, value(f, c + e) - .5, c + e]); }
+    return l.sort((x, y) => y[1] - x[1]);
+  };
+  if (isWord(low, D) || (upper && D.bare.has(b))){
+    const own = value(isWord(low, D) ? low : D.bare.get(b)[0], 0), rare = logP(low, D) < -14.5;
+    if (low.length < 3 || learned.words.has(low) || (rare ? ctx.conf >= .93 : ctx.conf >= .7) || ctx.seen(p)) return ok(p);
+    const o = options().filter(x => x[2] <= .5)[0];   // mot existant mais mal imprimé : seulement si un autre est bien plus probable
+    return o && o[1] > own + 5 ? ok(recase(p, o[0])) : o && o[1] > own + 3 ? doubt(p) : ok(p);
+  }
+  if (p.length === 1) return ctx.conf >= .7 || ctx.seen(p) || /\p{Lu}/u.test(p) ? ok(p) : doubt(p);
+  const o = p.length > 2 ? options() : [], best = o[0], stem = w => norm(w).replace(/^\w+'/, ""), rival = o.find(x => stem(x[0]) !== stem(best[0]));
+  if (upper && p.length < 6) return ctx.conf >= .7 || ctx.seen(p) || count >= 2 ? ok(p) : doubt(p);
+  if (D.names?.has(low) && (ctx.conf >= .7 || ctx.seen(p))) return ok(p);
+  const plain = !upper && !name, cut = splitWords(low, D), cutScore = cut ? cut.s : -99;
+  // sigle, nom propre ou mot de métier : confirmé par l'image, par le second lecteur ou par sa répétition dans les accords
+  const attested = count >= 3 && !(plain && best && best[2] <= .5 && (LM.uni.get(best[0]) || 0) > 5 * count);
+  if (attested) return ok(p);
+  if (!plain && (upper ? p.length <= 6 : true) && (ctx.conf >= .8 || ctx.seen(p) || count >= 2) && !(best && best[2] <= .1)) return ok(p);
+  if (cut && (!best || cutScore > best[1] + (best[2] <= .5 ? 1 : -2))) return cut.a.every(x => x.length > 2) || cutScore > -20 ? ok(recase(p, cut.a.join(" "))) : doubt(recase(p, cut.a.join(" ")));
+  if (!best) return ctx.conf >= .9 || (ctx.seen(p) && p.length > 4) ? ok(p) : doubt(p);
+  if (plain && ctx.conf >= .95 && best[2] >= 1) return ok(p);   // mot bien imprimé, absent du dictionnaire
+  const margin = best[1] - (rival ? rival[1] : -40), fits = logP(best[0].replace(/^\w+'/, ""), D), sure = fits > (p.length < 4 ? -9 : best[2] > .6 ? -14 : margin >= 4 ? -17 : -14.5) && margin >= (best[2] <= .6 ? 1.5 : 2.5) && (plain || upper && p.length > 4 || best[2] <= .5);
+  return {t: recase(p, best[0]), ok: sure};
+}
+// Tournures toujours présentes dans un accord, rétablies quand elles sont presque lisibles
+const MONTHS = "janvier février mars avril mai juin juillet août septembre octobre novembre décembre".split(" ");
+function usual(t){
+  return t.replace(/^F\p{L}{1,3} [àaá] (?=\p{Lu})/u, "Fait à ").replace(/(^| )['’](?=[aeiouyéèêh]\p{L}{2})/gu, "$1l'").replace(/prud.{0,2}h?ommes?\b/giu, x => /^prud.{0,2}homme(s?)$/iu.test(x) ? x.slice(0, 4) + "'" + x.slice(x.search(/h/i)) : x)
+    .replace(/\b([àÀ])-la\b/g, "$1 la").replace(/\b(au|par)-d[eé][ilj1t][àaá]/giu, "$1-delà").replace(/(\d)\.(\d\d)(?= ?(?:euros?|€))/g, "$1,$2").replace(/\b(Chapitre|Titre|Annexe|Partie|Section) [Il1]([Il1]{0,2})(?=$|[ .:–-])/giu, (m, a, b) => a + " " + "I".repeat(b.length + 1))
+    .replace(/^A\p{L}{4,7} (?=\d)/u, x => distance(bareOf(x.trim()), "article") <= 3 && !["annexe","avenant","accord","annee"].includes(bareOf(x.trim())) ? (x === x.toUpperCase() ? "ARTICLE " : "Article ") : x)
+    .replace(/(\d|1er) (\p{L}{3,9}) (?=(?:19|20)\d\d(?!\d))/gu, (m, a, w) => { const b = MONTHS.map(x => [distance(bareOf(w), norm(x)), x]).sort((x, y) => x[0] - y[0]); return b[0][0] <= (w.length < 5 && bareOf(w)[0] !== norm(b[0][1])[0] ? 1 : 2) && b[0][0] < b[1][0] && b[0][0] ? `${a} ${b[0][1]} ` : m; });
+}
+// Examine une ligne. info : {conf(position), alt, before, after, seen}
+function resolveLine(t, D, info){
+  const out = [], bad = []; let num = false;
+  t = usual(t);
+  const words = [...t.matchAll(/\S+/g)].map(m => ({w:m[0], at:m.index})), core = w => (lig(w).match(/[\p{L}\d]+/gu) || []);
+  for (const [i, {w, at}] of words.entries()){
+    // mot coupé en fin de ligne, avec ou sans trait d'union
+    const next = i === words.length - 1 && info.after ? info.after.trim().split(/\s+/)[0] : "", last = !i && info.before ? info.before.trim().split(/\s+/).pop() : "";
+    const glue = (a, b) => { const x = core(a).pop() || "", y = core(b)[0] || ""; return x.length > 1 && y.length > 1 && (/[-¬]$/.test(a) || !isWord(x, D) && !isWord(y, D)) && (isWord(x + y, D) || (LM.uni.get(x + y) || 0) > 2); };
+    if ((next && glue(w, next)) || (last && glue(last, w))){ out.push(w); continue; }
+    // ponctuation parasite à la place d'une lettre : « télétravai! »
+    let word = w; const m0 = /^(.*\p{L}{3})[!|](\p{L}*)$/u.exec(w);
+    if (m0 && !isWord(core(m0[1]).pop() || "", D)) for (const ch of "li") if (D.bare.has(bareOf(core(m0[1]).pop() + ch + m0[2]))){ word = m0[1] + ch + m0[2]; break; }
+    const seg = word.split(/([^\p{L}\d]+)/u), res = []; let off = 0;
+    for (let k = 0; k < seg.length; k++){
+      const p = seg[k]; if (k % 2 || !p){ res.push(p); off += p.length; continue; }
+      if (/^\d+$/.test(p) && /^[.,]$/.test(seg[k + 1] || "") && /^\d+$/.test(seg[k + 2] || "")){   // 2,50 reste entier
+        const n = p + seg[k + 1] + seg[k + 2]; if (info.conf(at + off, at + off + n.length) < .7 && !info.seen(n)){ num = true; bad.push(n); } res.push(n); off += n.length; k += 2; continue; }
+      const alt = info.alt && word === w ? Object.fromEntries([...p].map((_, x) => [x, info.alt[at + off + x]]).filter(x => x[1])) : null;
+      const r = resolveWord(p, D, {conf: info.conf(at + off, at + off + p.length), alt: alt && Object.keys(alt).length ? alt : null, seen: info.seen, other: info.other, start: !i || /[.:;!?•-]$/.test(words[i - 1].w),
+        prev: core(seg.slice(0, k).join("")).pop() || core(out[i - 1] || last || "").pop(), next: core(seg.slice(k + 1).join(""))[0] || core(words[i + 1]?.w || next || "")[0]});
+      if (r.num) num = num || !r.ok; if (!r.ok) bad.push(r.t); res.push(r.t); off += p.length;
+      if (r.t !== p && /[il]$/.test(r.t) && !/[il]$/.test(p) && /^[!|]/.test(seg[k + 1] || "")) seg[k + 1] = seg[k + 1].slice(1);
+    }
+    out.push(res.join(""));
+  }
+  t = usual(out.join(" ")); if (/^Article [BSOGZIl](?= |$)/.test(t)){ num = true; bad.unshift(t[8]); }
+  return {t, bad: bad.filter(w => t.includes(w)), num};
+}
+// Rapproche deux lectures d'une même ligne ; clash : deux mots plausibles s'opposent, ou deux nombres
 function reconcile(p, q, D, conf){
-  const A = p.split(/\s+/).filter(Boolean), B = q.split(/\s+/).filter(Boolean), fa = A.map(w => parts(norm(w)).join("")), fb = B.map(w => parts(norm(w)).join("")), n = B.length + 1;
-  const L = new Uint16Array((A.length + 1) * n), out = []; let sure = true, i = 0, j = 0, x = [], y = [], low = 1;
-  if (conf?.length !== A.length) conf = null;
+  const key = w => (bareOf(w).match(/[a-z\d]+/g) || []).join(""), A = p.split(/\s+/).filter(Boolean), B = q.split(/\s+/).filter(Boolean), fa = A.map(key), fb = B.map(key), n = B.length + 1;
+  const L = new Uint16Array((A.length + 1) * n), out = []; let clash = false, i = 0, j = 0, x = [], y = [], low = 1, at = 0;
   for (let a = A.length - 1; a >= 0; a--) for (let b = B.length - 1; b >= 0; b--) L[a * n + b] = fa[a] === fb[b] ? L[(a + 1) * n + b + 1] + 1 : Math.max(L[(a + 1) * n + b], L[a * n + b + 1]);
-  const settle = () => {   // zone où les deux lectures diffèrent
+  const settle = () => {
     if (!x.length && !y.length) return;
+    if (x.length > 1 && x.length === y.length){ const X = x, Y = y; X.forEach((w, k) => { x = [w]; y = [Y[k]]; settle(); }); x = []; y = []; low = 1; return; }   // mot à mot
     const a = x.join(" "), b = y.join(" "), na = flat(a), nb = flat(b), ka = known(a, D), kb = known(b, D);
-    if (!na && !nb) out.push(...x);
-    else if (digits(a) !== digits(b)){ out.push(...x); sure = false; }
-    else if (na && ka && !kb) out.push(...x);
+    if (x.length === 1 && y.length === 1 && !ka && kb && na.length > 3 && !/\d/.test(a + b) && distance(na, nb) <= 2) out.push(a);   // l'examen du mot tranchera
+    else if (x.length === 1 && y.length === 1 && /^\p{Lu}{2,5}$/u.test(a) && na !== nb){ out.push(a); if (low < .8) clash = true; }   // sigle : on ne choisit pas
+    else if (y.length === 1 && !ka && na.slice(1) === nb && /^[aeiouyh]/.test(nb)) out.push(("dcao".includes(na[0]) ? "d'" : "l'") + b);
+    else if (digits(a) !== digits(b)){ out.push(...x); if (digits(a) && low < .9) clash = true; }
     else if (nb && kb && !ka && distance(na, nb) <= Math.max(1, .4 * Math.max(na.length, nb.length))) out.push(...y);
-    else { out.push(...x); if (!(na && ka && conf && low >= .85)) sure = false; }
+    else { out.push(...x); if (na && nb && ka && kb && low < .6) clash = true; }
     x = []; y = []; low = 1;
   };
   while (i < A.length || j < B.length){
-    if (i < A.length && j < B.length && fa[i] === fb[j]){
-      settle(); const a = A[i++], b = B[j++];
-      if (/\d/.test(a) && digits(a) !== digits(b)){ out.push(a); sure = false; }   // 2,50 ou 2.50
-      else if (!known(a, D) && known(b, D)) out.push(b);                            // accent manquant
-      else { out.push(a);
-        // même erreur possible des deux côtés : mot inconnu, court ou très proche d'un mot du dictionnaire
-        if (!known(a, D) && /^[^\p{Lu}]*$/u.test(a) && (flat(a).length < 5 || nearWord(a, D))) sure = false; }
-    } else if (j >= B.length || (i < A.length && L[(i + 1) * n + j] >= L[i * n + j + 1])) { low = Math.min(low, conf?.[i] ?? 0); x.push(A[i++]); } else y.push(B[j++]);
+    if (i < A.length && j < B.length && fa[i] === fb[j]){ settle(); const a = A[i++], b = B[j++]; at += a.length + 1; out.push(!known(a, D) && known(b, D) ? b : a); if (digits(a) !== digits(b)) clash = true; }
+    else if (j >= B.length || (i < A.length && L[(i + 1) * n + j] >= L[i * n + j + 1])){ low = Math.min(low, conf(at, at + A[i].length)); at += A[i].length + 1; x.push(A[i++]); }
+    else y.push(B[j++]);
   }
-  settle(); return {t: out.join(" "), sure};
+  settle(); return {t: out.join(" "), clash};
 }
-function nearWord(w, D){
-  const c = parts(norm(w)).sort((a, b) => b.length - a.length)[0] || ""; if (c.length < 5 || D.bare.has(c)) return false;
-  for (let i = 0; i <= c.length; i++){
-    if (D.bare.has(c.slice(0, i) + c.slice(i + 1))) return true;
-    for (const ch of "abcdefghijklmnopqrstuvwxyz") if (D.bare.has(c.slice(0, i) + ch + c.slice(i + 1)) || D.bare.has(c.slice(0, i) + ch + c.slice(i))) return true;
-  }
-  return false;
+// Fiabilité d'un morceau de ligne, selon ce que le lecteur a gardé
+function confOf(l){
+  if (l.pc) return (a, z) => Math.min(1, ...l.pc.slice(a, z));
+  if (!l.m && !(l.z > l.a)) return () => .75;                       // ancien fragment : détail perdu
+  return (a, z) => a < l.z && z > l.a ? l.m / 100 : l.c >= 90 ? .9 : .75;
 }
-async function verifyLines(best, img){
+const never = () => false;
+function applyResult(l, r, sure){
+  if (r.t !== l.t){ l.o ??= l.t; l.t = r.t; }
+  delete l.q; l.a = l.z = 0;
+  if (sure){ l.s = 3; if (l.o === l.t) delete l.o; return; }
+  l.m = 0; l.q = r.bad; const f = r.bad[0]; if (f){ l.a = Math.max(0, l.t.indexOf(f)); l.z = l.a + f.length; }
+}
+async function verifyLines(best, img, only){
   if (!best.l?.length) return;
-  let D; try{ D = await loadDico(); }catch(e){ console.warn(e); return; }
-  const todo = best.l.filter(l => isDoubtful(l) || !known(l.t, D));
-  if (!img){ for (const l of todo) if (!isDoubtful(l)) l.m = 0; return; }   // page lue par le second lecteur : rien pour la recouper
-  for (const l of best.l) l.t = tidy(l.t);
-  for (const l of todo){
-    const p = Math.round(l.h * .2), x0 = Math.max(0, l.x - p), y0 = Math.max(0, l.y - p), w = Math.min(img.w - x0, l.w + 2 * p), h = Math.min(img.h - y0, l.h + 2 * p), g = new Uint8ClampedArray(w * h);
-    for (let y = 0; y < h; y++) g.set(img.g.subarray((y + y0) * img.w + x0, (y + y0) * img.w + x0 + w), y * w);
-    let q; try{ q = await readCrop({w, h, g}); }catch(e){ console.warn("contre-lecture indisponible", e); return; }
-    const r = reconcile(l.t, tidy(q), D, l.words);
-    if (r.t !== l.t){ l.o = l.t; l.t = r.t; l.a = l.z = 0; }
-    if (r.sure) l.s = 3; else if (!isDoubtful(l)) l.m = 0;   // m = 0 : signalée malgré une bonne note
+  let D; try{ D = await prepareWords(); }catch(e){ console.warn(e); return; }
+  const ls = best.l; for (const l of ls) if (!l.s){ const t = tidy(l.t); if (t !== l.t){ l.t = t; delete l.pc; delete l.alt; } }
+  for (const [i, l] of ls.entries()){
+    if (l.s || (only && !only(l))) continue;
+    const conf = confOf(l), info = {conf, alt: l.alt, seen: never, before: ls[i - 1]?.t, after: ls[i + 1]?.t};
+    let r = resolveLine(l.t, D, info), sure = !r.bad.length && l.c >= 75;
+    if (!sure && img){
+      const p = Math.round(l.h * .2), x0 = Math.max(0, l.x - p), y0 = Math.max(0, l.y - p), w = Math.min(img.w - x0, l.w + 2 * p), h = Math.min(img.h - y0, l.h + 2 * p), g = new Uint8ClampedArray(w * h);
+      for (let y = 0; y < h; y++) g.set(img.g.subarray((y + y0) * img.w + x0, (y + y0) * img.w + x0 + w), y * w);
+      let q = ""; try{ q = tidy(await readCrop({w, h, g})); }catch(e){ console.warn("contre-lecture indisponible", e); }
+      if (q){
+        const c = reconcile(l.t, q, D, conf), set = x => new Set((lig(x).match(/\d+(?:[.,]\d+)+|[\p{L}\d]+/gu) || []).map(w => w.replace(/\./g, ","))), mine = new Set(), his = set(q);
+        const own = new Map(); for (const m of l.t.matchAll(/[\p{L}\d]+/gu)){ const k = lig(m[0]), v = conf(m.index, m.index + m[0].length); own.set(k, Math.min(v, own.get(k) ?? 1)); }
+        for (const w of set(l.t)) mine.add(w);
+        const has = (h, w) => h.has(lig(w).replace(/\./g, ",")), at = (a, z) => Math.min(1, ...(c.t.slice(a, z).match(/[\p{L}\d]+/gu) || []).map(w => own.get(lig(w)) ?? .65));
+        r = resolveLine(c.t, D, {...info, alt: c.t === l.t ? l.alt : null, conf: c.t === l.t ? conf : at, seen: w => has(mine, w) && has(his, w), other: w => has(his, w)});
+        sure = !r.bad.length && !c.clash && (l.c >= 60);
+      }
+    }
+    if (l.hold) sure = false;
+    if (sure && l.c < 92 && r.t.split(" ").filter(w => !(l.o ?? l.t).includes(w)).length > 2) sure = false;   // trop de retouches pour une image si faible
+    if (r.t !== l.t || !sure || isDoubtful(l)) applyResult(l, r, sure);
   }
+  for (const l of ls){ delete l.pc; delete l.alt; delete l.hold; }
+}
+// Revoit les fragments déjà enregistrés, d'après leur texte seul (sans relire l'image). word : seulement ceux qui le contiennent
+function sweepDoc(d, D, word){
+  let hit = 0; const ocr = {...d.ocr};
+  for (const [n, o] of Object.entries(ocr)){
+    if (!o.l?.some(isDoubtful) || (!word && (o.p || 0) >= PASS)) continue;
+    const l = o.l.map(x => ({...x})); let ch = 0;
+    for (const [i, x] of l.entries()){
+      if (!isDoubtful(x) || (word && !(x.q || []).some(w => lig(w) === word))) continue;
+      const blind = !x.q, r = resolveLine(x.t, D, {conf: confOf(x), seen: w => !!x.q && !x.q.includes(w), before: l[i - 1]?.t, after: l[i + 1]?.t});
+      // sans l'image, un nombre d'un ancien fragment reste à contrôler
+      applyResult(x, r, !r.bad.length && x.c >= 75 && !(blind && /\d/.test(x.t))); ch++; if (x.s) hit++;
+    }
+    if (ch){ const u = {...o, l}; u.t = composeText(l); u.c = pageConf(l); if (!l.some(x => isDoubtful(x) || x.o)) delete u.l; ocr[n] = u; }
+  }
+  return {d: {...d, ocr}, hit};
+}
+// Retient ce que l'utilisateur a écrit : mots inconnus validés, et corrections d'un mot à l'autre
+async function learn(before, after){
+  const D = await prepareWords(), a = before.match(/[\p{L}\d]+/gu) || [], b = after.match(/[\p{L}\d]+/gu) || [], got = new Set();
+  for (const w of b) if (/^\p{L}{2,}$/u.test(w) && !isWord(lig(w), D)){ learned.words.add(lig(w)); got.add(lig(w)); }
+  if (a.length === b.length) a.forEach((w, i) => { const x = lig(w), y = lig(b[i]); if (x !== y && !/\d/.test(x + y) && x.length > 2 && !isWord(x, D)){ learned.fix.set(x, y); got.add(x); } });
+  saveLearned(); return got;
+}
+// Applique partout ce qui vient d'être appris ; renvoie le nombre de fragments réglés
+async function spread(words, skip){
+  const D = await prepareWords(); let n = 0;
+  for (const w of words) for (const d of [...IDX.docs.values()]) if (doubtCount(d)){ const r = sweepDoc(d, D, w); if (r.hit){ n += r.hit; await putDoc({...r.d, stale:1}); } }
+  if (n) saving = saving.then(async () => { for (const d of [...IDX.docs.values()]) if (d.stale && d.id !== fixer?.id) await reindex(d.id); }).catch(e => console.warn(e));
+  return n;
+}
+// Mots douteux les plus répétés, à trancher une seule fois
+function repeatedWords(){
+  const m = new Map();
+  for (const d of IDX.docs.values()) for (const o of Object.values(d.ocr || {})) for (const l of o.l || []) if (isDoubtful(l)) for (const w of new Set(l.q || [])) if (/^\p{L}{2,}$/u.test(w)){
+    const k = lig(w), e = m.get(k) || {w, n:0, t:l.t, d}; e.n++; m.set(k, e); }
+  return [...m].filter(x => x[1].n > 1).sort((a, b) => b[1].n - a[1].n);
+}
+function openWords(){
+  closeSheet(); const list = repeatedWords().slice(0, 80);
+  $("#sh-t").textContent = "Mots répétés à trancher"; $("#sh-m").textContent = "Chaque réponse s'applique à tous les accords."; $("#sh-b").style.whiteSpace = "normal"; $("#sh-a").innerHTML = `<button class="btn ghost" id="wdend">Terminer</button>`;
+  $("#sh-b").innerHTML = `<div class="note">Si le mot est juste (sigle, nom, abréviation), validez-le tel quel. Sinon, corrigez-le avant de valider.</div>` + (list.map(([k, e]) =>
+    `<div class="frag word" data-w="${esc(k)}"><div class="note" style="margin:0 0 6px"><b>${e.n} fois</b> · ${esc(e.d.title)} : « ${esc(e.t)} »</div><div class="row"><textarea rows="1" aria-label="Mot">${esc(e.w)}</textarea><button class="btn small" data-word>Valider partout</button></div></div>`).join("") || `<div class="note">Aucun mot répété à trancher.</div>`);
+  $("#wdend").onclick = closeSheet; openSheet();
+}
+async function settleWord(el){
+  if (el.dataset.done) return; el.dataset.done = 1; el.classList.add("done");
+  const k = el.dataset.w, v = el.querySelector("textarea").value.replace(/\s+/g, " ").trim(); if (!v) return;
+  if (lig(v) === k) learned.words.add(k); else { learned.fix.set(k, lig(v)); const D = await prepareWords(); for (const w of lig(v).match(/\p{L}{2,}/gu) || []) if (!isWord(w, D)) learned.words.add(w); }
+  saveLearned(); const n = await spread([k]);
+  $("#sh-m").textContent = `${n} fragment(s) réglé(s) · ${[...IDX.docs.values()].reduce((a, d) => a + doubtCount(d), 0)} restant(s)`;
+  [...document.querySelectorAll(".frag.word")].find(e => !e.dataset.done)?.querySelector("textarea").focus(); drawDocs();
+}
+// Relit à l'image les fragments d'une page que le texte seul n'a pas permis de trancher
+async function recheckPage(reader, page, o){
+  let cv = await renderPage(page); for (const deg of o.geo || []){ const g = toGray(cv); free(cv); cv = toCanvas(g, deg); }
+  const im = flatten(toGray(cv)); free(cv);
+  const l = o.l.map(x => ({...x})), todo = l.filter(isDoubtful), r = await reader.read({...im, boxes: todo.map(({x, y, w, h}) => ({x, y, w, h}))});
+  todo.forEach((x, i) => { const n = r.lines[i]; if (n.t && digits(n.t) !== digits(x.t)) x.hold = 1;   // deux lectures d'un nombre : on garde la première, à contrôler
+    else if (n.t && n.c >= Math.min(x.c, 90) - 3){ x.o ??= x.t; Object.assign(x, {t:n.t, c:Math.round(n.c), m:Math.round(n.m), a:n.a, z:n.z, pc:n.pc, alt:n.alt}); } });
+  await verifyLines({l}, im, isDoubtful);
+  const u = {...o, l, p: PASS, t: composeText(l), c: pageConf(l)}; if (!l.some(x => isDoubtful(x) || x.o)) delete u.l; return u;
 }
 // Second lecteur réglé pour lire une seule ligne ; les demandes passent une par une
 let checker = null, checkTurn = Promise.resolve();
@@ -1227,7 +1469,7 @@ async function startReaders(n){
   try{
     for (let i = 0; i < n; i++){
       const w = new Worker(url); await ask(w, {init:{ort: ORT, det, rec, alphabet}});
-      out.push({read: im => { const g = im.g.slice(); return ask(w, {w: im.w, h: im.h, g}, [g.buffer]); }, terminate: () => w.terminate()});
+      out.push({read: im => { const g = im.g.slice(); return ask(w, {w: im.w, h: im.h, g, boxes: im.boxes}, [g.buffer]); }, terminate: () => w.terminate()});
     }
   }catch(e){ if (!out.length) throw e; }
   finally{ URL.revokeObjectURL(url); }
@@ -1247,14 +1489,16 @@ async function startWorkers(n){
 // Lit les pages illisibles des accords donnés (ou une seule page, à la demande)
 // Pages à lire, ou déjà lues par une version antérieure du lecteur
 const oldPages = d => Object.keys(d.ocr || {}).map(Number).filter(n => !d.ocr[n].kept && !d.ocr[n].fixed && d.ocr[n].t && (d.ocr[n].v || 1) < READER);
-const queueSize = d => (d.toRead?.length || 0) + oldPages(d).length;
+// Pages dont les fragments douteux n'ont pas encore eu la contre-lecture actuelle
+const staleDoubts = d => doubts(d).map(x => x[0]).filter(n => (d.ocr[n].p || 0) < PASS && !oldPages(d).includes(n));
+const queueSize = d => (d.toRead?.length || 0) + oldPages(d).length + staleDoubts(d).length;
 async function runOcr(ids, onlyPage = 0){
   if (OCR.running) return;
   OCR.running = true; OCR.stop = false; $("#ocrstop").disabled = false;
   const total = onlyPage ? 1 : ids.reduce((a, id) => a + (IDX.docs.has(id) ? queueSize(IDX.docs.get(id)) : 0), 0);
   let count = 0, workers = [], lock = null; const errs = [];
   const show = t => { $("#ocrmsg").textContent = t; if (onlyPage) $("#sh-m").textContent = t; };
-  drawDocs(); if (onlyPage) $("#po").hidden = true;
+  drawDocs(); if (onlyPage) $("#po").hidden = true; lmReady = null;
   show("Préparation de la lecture (la première fois, environ 55 Mo à télécharger)…"); $("#ocrbar").style.width = "0";
   try{
     lock = await navigator.wakeLock?.request("screen").catch(() => null);
@@ -1267,17 +1511,19 @@ async function runOcr(ids, onlyPage = 0){
       try{
         const buf = await (await reqP(tx(["files"]).objectStore("files").get(id))).arrayBuffer();
         const raw = await pdfPages(buf), o = await openPdf(buf), read = {...d.ocr}; task = o.task;
-        const redo = oldPages(d), queue = onlyPage ? [onlyPage] : raw.filter(([n, , bad]) => (bad && !read[n]) || redo.includes(n)).map(p => p[0]);
+        const redo = oldPages(d), queue = onlyPage ? [onlyPage] : raw.filter(([n, , bad]) => (bad && !read[n]) || redo.includes(n)).map(p => p[0]), again = onlyPage ? [] : staleDoubts(d);
+        queue.push(...again);
         await Promise.all(workers.map(async w => {
           while (queue.length && !OCR.stop){
             const n = queue.shift(); show(`Lecture ${Math.min(count + 1, total)}/${total} : ${d.title}, page ${n}…`);
+            if (again.includes(n)){ const page = await o.pdf.getPage(n); read[n] = await recheckPage(w, page, read[n]); page.cleanup(); count++; $("#ocrbar").style.width = 100 * count / total + "%"; continue; }
             const page = await o.pdf.getPage(n), r = await readPage(w, page), old = raw[n - 1][1]; page.cleanup();
             // on garde l'ancien texte s'il est meilleur que la nouvelle lecture
             const keep = old.trim().length >= 80 && wordStats(old).common > wordStats(r.t).common;
             const prev = read[n];
             if (keep) read[n] = {t: old, c: 100, kept: true};
             else if (prev?.t && wordStats(prev.t).common > wordStats(r.t).common) read[n] = {...prev, v: READER};
-            else read[n] = {t: r.t || old, c: r.blank ? 100 : r.t ? r.c : 0, v: READER, ...(r.l && {l: r.l}), ...(r.geo?.length && {geo: r.geo})};
+            else read[n] = {t: r.t || old, c: r.blank ? 100 : r.t ? r.c : 0, v: READER, p: PASS, ...(r.l && {l: r.l}), ...(r.geo?.length && {geo: r.geo})};
             if (onlyPage && keep) errs.push("le texte déjà présent est meilleur que la nouvelle lecture, il est conservé");
             count++; $("#ocrbar").style.width = 100 * count / total + "%";
           }
@@ -1290,7 +1536,7 @@ async function runOcr(ids, onlyPage = 0){
   }catch(e){ errs.push("le module de lecture n'a pas pu démarrer (" + (e.message || e) + "). Vérifiez la connexion Internet."); }
   workers.forEach(w => w.terminate());
   for (const t of [tess, checker]) if (t) await t.then(ws => Promise.all(ws.map(w => w.terminate())), () => {});
-  tess = checker = houseWords = null; lock?.release();
+  tess = checker = lmReady = null; lock?.release();
   OCR.running = false; OCR.last = errs.length ? "⚠ " + errs.join(" · ") : `${count} page(s) lue(s).`;
   drawDocs(); render();
   if (onlyPage && viewer){ $("#sh-m").textContent = OCR.last; viewer.text = true; drawPage(); }
@@ -1312,6 +1558,17 @@ async function checkOldDocs(){
       if (IDX.docs.has(d.id) && !IDX.docs.get(d.id).sig) await saveText(d, pages);
     }catch(e){ console.warn(d.name, e); }
   }
+  // fragments laissés par une contre-lecture antérieure : première passe immédiate, d'après le texte seul
+  const late = [...IDX.docs.values()].filter(d => d.swept !== PASS && staleDoubts(d).length); let settled = 0;
+  if (late.length) try{
+    OCR.checking = "Nouvelle vérification des fragments douteux…"; drawOcrBox(); const D = await prepareWords();
+    for (const [i, d] of late.entries()){
+      if (OCR.running) break; OCR.checking = `Nouvelle vérification des fragments douteux : accord ${i + 1}/${late.length}…`; drawOcrBox(); await new Promise(r => setTimeout(r));
+      const cur = IDX.docs.get(d.id); if (!cur || fixer?.id === d.id) continue;
+      const r = sweepDoc(cur, D); settled += r.hit; await putDoc({...r.d, swept: PASS, stale: 1});
+    }
+    OCR.last = `${settled} fragment(s) douteux réglé(s) automatiquement.`;
+  }catch(e){ console.warn("vérification des fragments", e); }
   OCR.checking = "";
   for (const d of [...IDX.docs.values()].filter(d => d.stale)) await (saving = saving.then(() => reindex(d.id)).catch(e => console.warn(d.name, e)));   // corrections interrompues
   drawDocs();
@@ -1337,14 +1594,16 @@ function readingState(d){
   return h;
 }
 function drawOcrBox(){
-  const docs = [...IDX.docs.values()], fresh = docs.filter(d => d.toRead?.length), n = docs.reduce((a, d) => a + queueSize(d), 0), again = docs.reduce((a, d) => a + oldPages(d).length, 0);
+  const docs = [...IDX.docs.values()], fresh = docs.filter(d => d.toRead?.length), n = docs.reduce((a, d) => a + queueSize(d), 0), again = docs.reduce((a, d) => a + oldPages(d).length, 0), late = docs.reduce((a, d) => a + staleDoubts(d).length, 0);
   const fix = docs.reduce((a, d) => a + doubtCount(d), 0);
+  const rw = OCR.running || !fix ? [] : repeatedWords(); $("#wordgo").hidden = !rw.length; $("#wordgo").textContent = `Trancher les ${rw.length} mot(s) répété(s)`;
   $("#fixgo").hidden = OCR.running || !fix; $("#fixgo").textContent = `Corriger les ${fix} fragment(s) douteux`;
   $("#ocrbox").hidden = !(OCR.running || OCR.checking || n || fix || OCR.last);
   $("#ocrstop").hidden = $("#ocrbarbox").hidden = !OCR.running; $("#ocrgo").hidden = OCR.running || !n;
   if (OCR.running) return;
-  $("#ocrgo").textContent = `Lire les ${n} page(s) scannée(s)`;
+  $("#ocrgo").textContent = `Lire les ${n} page(s)`;
   $("#ocrmsg").textContent = OCR.checking || [OCR.last, fresh.length ? `${fresh.length} accord(s) contiennent des pages sans texte lisible.` : "",
+    late ? `${late} page(s) ont des fragments à relire avec la nouvelle contre-lecture.` : "",
     again ? `${again} page(s) déjà lue(s) peuvent être relues avec le nouveau lecteur, plus fiable.` : "", n ? "La lecture se fait sur cet appareil, rien n'est envoyé." : ""].filter(Boolean).join(" ");
 }
 
@@ -1653,11 +1912,13 @@ $("#importreport").addEventListener("click", e => { const b = e.target.closest("
   if (rm) confirmBtn(rm, "Confirmer la suppression ?", async () => { await removeDoc(+rm.dataset.rm); rm.replaceWith("Ancien supprimé."); drawDocs(); status(); });
 });
 $("#ocrgo").onclick = () => runOcr([...IDX.docs.values()].filter(queueSize).map(d => d.id));
+$("#wordgo").onclick = openWords;
 $("#fixgo").onclick = () => openFixer([...IDX.docs.values()].filter(doubtCount).map(d => d.id));
 $("#sh-b").addEventListener("click", e => { const el = e.target.closest(".frag"); if (!el) return;
+  if (e.target.closest("[data-word]")){ settleWord(el); return; }
   if (e.target.closest("[data-ok]")) settleFragment(el, 1); else if (e.target.closest("[data-skip]")) settleFragment(el, 2); });
-$("#sh-b").addEventListener("keydown", e => { const el = e.target.closest(".frag"); if (el && e.target.matches("textarea") && e.key === "Enter" && !e.isComposing){ e.preventDefault(); settleFragment(el, 1); } });
-$("#sh-b").addEventListener("focusin", e => { if (e.target.matches(".frag textarea")) e.target.setSelectionRange(+e.target.dataset.a, +e.target.dataset.z); });   // sélectionne le mot le plus douteux
+$("#sh-b").addEventListener("keydown", e => { const el = e.target.closest(".frag"); if (el && e.target.matches("textarea") && e.key === "Enter" && !e.isComposing){ e.preventDefault(); el.classList.contains("word") ? settleWord(el) : settleFragment(el, 1); } });
+$("#sh-b").addEventListener("focusin", e => { if (e.target.matches(".frag:not(.word) textarea")) e.target.setSelectionRange(+e.target.dataset.a, +e.target.dataset.z); });   // sélectionne le mot le plus douteux
 $("#ocrstop").onclick = () => { OCR.stop = true; $("#ocrstop").disabled = true; $("#ocrmsg").textContent = "Arrêt après la page en cours…"; };
 $("#sh-x").onclick = closeSheet; $("#sheetbg").onclick = closeSheet;
 $("#modes").onclick = e => { const b = e.target.closest("button[data-mode]"); if (b) setMode(b.dataset.mode); };

@@ -50,8 +50,10 @@ Elle est gratuite, sans abonnement, et n'a jamais besoin d'être réinstallée.
     le lecteur (environ 55 Mo). Comptez plusieurs secondes par page, et gardez l'appli ouverte.
   - Après lecture, une fiabilité est affichée et les pages encore difficiles sont listées. Dans un document ouvert,
     **Texte lu** montre ce que l'appli a compris de la page. L'écriture manuscrite n'est pas reconnue.
-  - Avant de vous solliciter, l'appli relit chaque ligne douteuse avec un second lecteur et un dictionnaire français. Elle ne choisit
-    jamais un nombre à votre place. **Revoir** montre ce qu'elle a corrigé.
+  - Avant de vous solliciter, l'appli vérifie chaque mot. Un mot inconnu est corrigé si une lettre ressemblante, un accent ou un
+    espace manquant donne un mot français qui convient à la phrase. En cas de doute, un second lecteur relit l'image. Un nombre
+    n'est jamais corrigé automatiquement. **Revoir** montre ce qui a été modifié.
+  - **Trancher les mots répétés** : un sigle ou un nom validé une fois est accepté dans tous les accords. Une correction aussi.
   - **Corriger les fragments douteux** affiche l'image de chaque ligne mal lue, avec son texte à corriger dessous. **Corriger toute la
     page** affiche la page à côté de son texte. Les corrections restent dans l'appli : elles sont perdues si l'accord est supprimé.
 - **Socle et avenants** : le texte le plus ancien d'une famille est le socle, les plus récents sont rangés dessous. Le lien est
@@ -82,3 +84,6 @@ Dans `index.html`, la liste `SYNONYMES` associe des mots de question à des mots
 
 Le dossier `lecteur/` contient les modèles PP-OCRv6 (PaddleOCR, licence Apache 2.0), repris du paquet RapidOCR 3.10.1.
 Il doit être mis en ligne avec `index.html`.
+
+`lecteur/frequences.txt` donne la fréquence des mots français. Il est tiré de wordfreq 3.1.1 (Robyn Speer), données sous licence
+CC BY-SA 4.0, qui s'appuient notamment sur Google Books Ngrams, Wikipédia, OpenSubtitles et SUBTLEX. Liste réduite et convertie en texte.
