@@ -38,9 +38,18 @@ Elle est gratuite, sans abonnement, et n'a jamais besoin d'être réinstallée.
 ## 3. Utiliser l'appli
 
 - **Onglet Accords → Importer des accords** : sélectionnez vos PDF, Word (.docx) ou .txt dans Fichiers. Vous pouvez en
-  choisir plusieurs à la fois. Un fichier déjà importé est ignoré ; s'il a été modifié, il est remplacé.
+  choisir plusieurs à la fois. À la fin, un bilan compte tous les fichiers choisis :
+  importés, doublons, déjà importés, en erreur.
+  - *Doublon :* même contenu qu'un accord déjà présent, même sous un autre nom. Il n'est pas importé, et les deux noms sont affichés.
+  - *Même nom, contenu différent :* les deux accords sont gardés, avec leur taille, leur nombre de pages et leur ressemblance.
+    Un bouton permet de supprimer l'ancien.
+  - *Texte presque identique* (autre scan, autre version) : l'accord est importé et signalé « doublon à vérifier » dans la liste.
   - *Astuce :* si vous nommez les fichiers `AAAA-MM-JJ Titre.pdf`, la date sera fiable.
-  - Les PDF scannés (des images sans texte) sont signalés. Il faut les passer par un outil d'OCR avant de les importer.
+  - Les pages scannées (des images sans texte) ou dont le texte est inexploitable sont signalées. Le bouton
+    **Lire les pages scannées** les convertit en texte sur l'appareil, sans rien envoyer. La première fois, il télécharge
+    le lecteur (environ 5 Mo). Comptez quelques secondes par page, et gardez l'appli ouverte.
+  - Après lecture, une fiabilité est affichée et les pages encore difficiles sont listées. Dans un document ouvert,
+    **Texte lu** montre ce que l'appli a compris de la page. L'écriture manuscrite n'est pas reconnue.
 - **Mode Extraits** : instantané et sans IA. Il affiche les passages concernés avec les mots-clés surlignés.
   Touchez un passage pour le lire en entier et ouvrir le document à la bonne page.
 - **Mode Synthèse IA** : une réponse courte, rédigée à partir des 5 passages les plus pertinents, avec des références [S1], [S2]…

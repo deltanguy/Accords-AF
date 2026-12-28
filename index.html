@@ -91,6 +91,12 @@
   .sheet .body canvas{display:block;max-width:100%;margin:0 auto;box-shadow:0 1px 6px rgba(0,0,0,.2);background:#fff}
   .sheet .actions{display:flex;gap:10px;padding:12px 20px;border-top:1px solid var(--line);align-items:center;flex-wrap:wrap}
   .close{margin-left:auto;border:0;background:var(--bg);border-radius:50%;width:40px;height:40px;font-size:18px;cursor:pointer;flex:none}
+  .doc .g{color:var(--ok);font-size:14px}
+  .btn.small{height:36px;padding:0 14px;font-size:14px;border-radius:10px;margin-top:6px}
+  .report{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:12px;font-size:15px}
+  .report h4{margin:4px 0 6px;font-size:15px}.report ul{margin:0 0 10px;padding-left:20px}.report li{margin:5px 0}
+  .link{border:0;background:none;padding:0;color:var(--brand);font-weight:600;text-decoration:underline;cursor:pointer;text-align:left}
+  [hidden]{display:none!important}
   .drop{border:2px dashed var(--line);border-radius:14px;padding:26px;text-align:center;color:var(--muted);margin-bottom:14px}
 </style>
 </head>
@@ -109,12 +115,19 @@
 
     <section class="view" id="view-docs">
       <div class="drop" id="drop">
-        <div style="margin-bottom:12px">Importez vos accords (PDF, Word .docx, .txt). Ils restent dans cet iPad.</div>
+        <div style="margin-bottom:12px">Importez vos accords (PDF, Word .docx, .txt). Ils restent sur cet appareil.</div>
         <button class="btn" id="addbtn">Importer des accords</button>
         <input type="file" id="fileinput" accept=".pdf,.docx,.txt,.md,application/pdf" multiple hidden>
       </div>
       <div class="toolbar"><input type="search" id="docfilter" placeholder="Filtrer les accords…"></div>
       <div id="docnote" class="note"></div>
+      <div id="importreport"></div>
+      <div class="report" id="ocrbox" hidden>
+        <div id="ocrmsg"></div>
+        <div class="bar" id="ocrbarbox" hidden><i id="ocrbar"></i></div>
+        <button class="btn small" id="ocrgo">Lire les scans</button>
+        <button class="btn ghost small" id="ocrstop" hidden>Arrêter</button>
+      </div>
       <div id="doclist"></div>
     </section>
 
@@ -170,6 +183,9 @@
 const PDFJS = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.min.mjs";
 const PDFJS_WORKER = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.worker.min.mjs";
 const WEBLLM = "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2/+esm";
+const TESSERACT = "https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/";
+const TESSERACT_CORE = "https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0";
+const TESSERACT_LANG = "https://cdn.jsdelivr.net/npm/@tesseract.js-data/fra@1.0.0/4.0.0_best_int";
 const MODEL_PREFS = [  // du plus léger au plus fin ; la liste réelle vient de WebLLM
   ["Qwen2.5-1.5B-Instruct", "Qwen 2.5 – 1,5 milliard (recommandé, ≈1 Go)"],
   ["Qwen2.5-3B-Instruct", "Qwen 2.5 – 3 milliards (plus fin, ≈2 Go, iPad 16 Go conseillé)"],
@@ -248,26 +264,56 @@ async function getPdfjs(){
   pdfjs.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
   return pdfjs;
 }
-async function pdfPages(buf){
+async function openPdf(buf){
   const lib = await getPdfjs();
   // copie : pdf.js transfère (et vide) le tampon qu'on lui donne, or on garde l'original pour la visionneuse
   const task = lib.getDocument({data: new Uint8Array(buf.slice(0)), isEvalSupported:false});
-  const pdf = await task.promise;
-  const pages = [];
-  for (let i = 1; i <= pdf.numPages; i++){
-    const page = await pdf.getPage(i);
-    const tc = await page.getTextContent();
-    let s = "", lastY = null;
-    for (const it of tc.items){
-      if (!("str" in it)) continue;
-      const y = it.transform ? it.transform[5] : null;
-      if (lastY !== null && y !== null && Math.abs(y - lastY) > 2 && !s.endsWith("\n")) s += "\n";
-      s += it.str; if (it.hasEOL) s += "\n";
-      lastY = y;
-    }
-    pages.push([i, s]); page.cleanup();
+  return {task, pdf: await task.promise};
+}
+async function pageText(page){
+  const tc = await page.getTextContent();
+  let s = "", lastY = null;
+  for (const it of tc.items){
+    if (!("str" in it)) continue;
+    const y = it.transform ? it.transform[5] : null;
+    if (lastY !== null && y !== null && Math.abs(y - lastY) > 2 && !s.endsWith("\n")) s += "\n";
+    s += it.str; if (it.hasEOL) s += "\n";
+    lastY = y;
   }
-  await task.destroy();
+  return s;
+}
+// Nombre de mots français courants, et nombre total de mots : distingue un vrai texte d'un charabia
+function wordStats(s){
+  const w = (norm(s).match(/[a-z]+/g) || []).filter(x => x.length > 1);
+  return {n: w.length, common: w.filter(x => STOP.has(x)).length};
+}
+// Taille (en pixels) des images dessinées sur la page : un scan est une grande image
+async function imagePixels(page){
+  const OPS = pdfjs.OPS, ops = await page.getOperatorList(); let px = 0;
+  ops.fnArray.forEach((fn, i) => {
+    const a = ops.argsArray[i];
+    if (fn === OPS.paintImageXObject || fn === OPS.paintImageXObjectRepeat) px += (a[1] || 0) * (a[2] || 0);
+    else if (fn === OPS.paintInlineImageXObject || fn === OPS.paintImageMaskXObject) px += (a[0]?.width || 0) * (a[0]?.height || 0);
+  });
+  return px;
+}
+// Vrai si la page est une image sans texte, ou si son texte est du charabia
+async function needsReading(page, text){
+  const n = text.trim().length, {n: words, common} = wordStats(text), ratio = words ? common / words : 0;
+  const odd = (text.match(/[\uFFFD\uE000-\uF8FF\u0000-\u0008]/g) || []).length / (n || 1);
+  if (n >= 250 && odd > .1) return true;
+  if (words >= 60 && ratio < .03) return true;
+  if (n < 250 || (words >= 40 && ratio < .12)) return odd > .05 || await imagePixels(page) > 400000;
+  return false;
+}
+async function pdfPages(buf){   // [numéro, texte, à lire par OCR]
+  const {task, pdf} = await openPdf(buf), pages = [];
+  try{
+    for (let i = 1; i <= pdf.numPages; i++){
+      const page = await pdf.getPage(i), s = await pageText(page);
+      pages.push([i, s, await needsReading(page, s)]); page.cleanup();
+    }
+  } finally { await task.destroy(); }
   return pages;
 }
 async function unzipEntry(buf, name){
@@ -330,9 +376,9 @@ function cleanTitle(name){
 function detectDate(name, pages){
   const m = name.match(/^(\d{4})[-_.](\d{2})[-_.](\d{2})/);
   if (m) return `${m[1]}-${m[2]}-${m[3]}`;
-  const text = pages.map(p => p[1]).join("\n");
-  const re = new RegExp(`\\b(\\d{1,2})(?:er)?\\s+(${MOIS.join("|")})\\s+((?:19|20)\\d{2})\\b|\\b(\\d{1,2})[/.](\\d{1,2})[/.]((?:19|20)\\d{2})\\b`, "gi");
-  const fmt = x => x[1] ? `${x[3]}-${String(MOIS.indexOf(x[2].toLowerCase()) + 1).padStart(2, "0")}-${x[1].padStart(2, "0")}`
+  const text = norm(pages.map(p => p[1]).join("\n")), mois = MOIS.map(norm);   // sans accents : l'OCR en oublie parfois
+  const re = new RegExp(`\\b(\\d{1,2})(?:er)?\\s+(${mois.join("|")})\\s+((?:19|20)\\d{2})\\b|\\b(\\d{1,2})[/.](\\d{1,2})[/.]((?:19|20)\\d{2})\\b`, "gi");
+  const fmt = x => x[1] ? `${x[3]}-${String(mois.indexOf(x[2]) + 1).padStart(2, "0")}-${x[1].padStart(2, "0")}`
                         : `${x[6]}-${x[5].padStart(2, "0")}-${x[4].padStart(2, "0")}`;
   const tail = [...text.slice(-4000).matchAll(re)];
   if (tail.length) return fmt(tail[tail.length - 1]);
@@ -403,7 +449,7 @@ function unindexDoc(docId){
   const ids = new Set(); for (const [id, c] of IDX.chunks) if (c.doc_id === docId) ids.add(id);
   for (const [t, p] of IDX.postings){ const f = p.filter(x => !ids.has(x[0])); if (f.length) IDX.postings.set(t, f); else IDX.postings.delete(t); }
   for (const id of ids){ IDX.chunks.delete(id); IDX.len.delete(id); }
-  IDX.docs.delete(docId); finishIndex();
+  IDX.docs.delete(docId); nearCache = null; finishIndex();
 }
 function search(queries, limit = 15, perDoc = 4){
   const N = IDX.chunks.size || 1, k1 = 1.2, b = 0.75, scores = new Map();
@@ -458,24 +504,67 @@ async function importFile(file){
   const name = file.name, ext = name.split(".").pop().toLowerCase();
   if (!["pdf", "docx", "txt", "md"].includes(ext)) throw new Error("format non pris en charge (PDF, DOCX ou TXT ; convertissez les .doc en .docx)");
   const buf = await file.arrayBuffer(), digest = await sha1(buf);
-  const existing = [...IDX.docs.values()].find(d => d.name === name || d.sha === digest);
-  if (existing && existing.sha === digest) return {skipped:true};
+  // même contenu (empreinte SHA-1) : doublon certain, quel que soit le nom
+  const all = [...IDX.docs.values()], same = all.find(d => d.sha === digest);
+  if (same) return {same, digest};
+  // même nom mais contenu différent : les deux sont gardés, l'utilisateur tranche
+  const homonym = all.find(d => d.name === name);
   const pages = ext === "pdf" ? await pdfPages(buf) : ext === "docx" ? await docxPages(buf) : txtPages(buf);
-  const nchars = pages.reduce((a, p) => a + p[1].trim().length, 0);
-  const warning = ext === "pdf" && pages.length && nchars / pages.length < 80
-    ? "Peu ou pas de texte lisible : sans doute un scan. Passez-le par un outil d'OCR puis réimportez-le." : "";
-  if (existing) await removeDoc(existing.id);
-  const doc = {name, title: cleanTitle(name), date: detectDate(name, pages), pages: pages.length, nchars, warning,
-               sha: digest, size: buf.byteLength, type: ext, added: Date.now()};
-  const t = tx(["docs", "files", "chunks"], "readwrite");
-  const id = await reqP(t.objectStore("docs").add(doc)); doc.id = id;
-  t.objectStore("files").put(new Blob([buf], {type: file.type || (ext === "pdf" ? "application/pdf" : "application/octet-stream")}), id);
-  const chunks = buildChunks(pages).map((c, seq) => ({...c, doc_id:id, seq}));
-  const cs = t.objectStore("chunks");
+  const doc = {name, title: cleanTitle(name), sha: digest, size: buf.byteLength, type: ext, added: Date.now()};
+  const t = tx(["docs", "files"], "readwrite");
+  doc.id = await reqP(t.objectStore("docs").add(doc));
+  t.objectStore("files").put(new Blob([buf], {type: file.type || (ext === "pdf" ? "application/pdf" : "application/octet-stream")}), doc.id);
+  await done(t);
+  return {doc: await saveText(doc, pages), digest, homonym};
+}
+// Signature du texte : les 200 plus petites empreintes de suites de 4 mots. Deux accords au texte proche
+// partagent la plupart de ces empreintes, même si les fichiers diffèrent (nouvelle signature, nouveau scan…)
+const SIG = 200;
+function signature(text){
+  const w = norm(text).match(/[a-z0-9]+/g) || [], set = new Set();
+  if (w.length < 80) return [];
+  for (let i = 0; i + 4 <= w.length; i++){
+    let h = 2166136261; for (const c of w.slice(i, i + 4).join(" ")) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+    h ^= h >>> 15; h = Math.imul(h, 0x2c1b3c6d); h ^= h >>> 12; set.add(h >>> 0);
+  }
+  return [...set].sort((a, b) => a - b).slice(0, SIG);
+}
+function similarity(a, b){
+  if (!a?.length || !b?.length) return 0;
+  let i = 0, j = 0, n = 0, both = 0;
+  while (n < SIG && (i < a.length || j < b.length)){
+    if (j >= b.length || a[i] < b[j]) i++; else if (i >= a.length || b[j] < a[i]) j++; else { i++; j++; both++; }
+    n++;
+  }
+  return both / n;
+}
+let nearCache = null;   // id → [accord le plus proche, ressemblance], si le texte est presque le même
+function nearDocs(){
+  if (nearCache) return nearCache;
+  const docs = [...IDX.docs.values()], m = nearCache = new Map();
+  docs.forEach((a, i) => { for (const b of docs.slice(i + 1)){
+    const v = similarity(a.sig, b.sig); if (v < .75) continue;
+    if (v > (m.get(a.id)?.[1] || 0)) m.set(a.id, [b, v]);
+    if (v > (m.get(b.id)?.[1] || 0)) m.set(b.id, [a, v]);
+  } });
+  return m;
+}
+// (Ré)enregistre le texte d'un accord : passages, date, pages restant à lire
+async function saveText(doc, rawPages){
+  const ocr = doc.ocr || {};
+  const pages = rawPages.map(([n, s]) => [n, ocr[n]?.t ?? s]);
+  const upd = {...doc, date: detectDate(doc.name, pages), pages: pages.length, warning: "",
+    sig: signature(pages.map(p => p[1]).join("\n")), nchars: pages.reduce((a, p) => a + p[1].trim().length, 0),
+    toRead: rawPages.filter(([n, , bad]) => bad && !ocr[n]).map(p => p[0])};
+  const chunks = buildChunks(pages).map((c, seq) => ({...c, doc_id: doc.id, seq}));
+  const t = tx(["docs", "chunks"], "readwrite"), cs = t.objectStore("chunks");
+  (await reqP(cs.index("doc").getAllKeys(doc.id))).forEach(k => cs.delete(k));
+  t.objectStore("docs").put(upd);
   const ids = await Promise.all(chunks.map(c => reqP(cs.add(c))));
   await done(t);
-  IDX.docs.set(id, doc); chunks.forEach((c, i) => { c.id = ids[i]; indexChunk(c); }); finishIndex();
-  return {doc};
+  if (IDX.docs.has(doc.id)) unindexDoc(doc.id);
+  nearCache = null; IDX.docs.set(doc.id, upd); chunks.forEach((c, i) => { c.id = ids[i]; indexChunk(c); }); finishIndex();
+  return upd;
 }
 async function removeDoc(id){
   const t = tx(["docs", "files", "chunks"], "readwrite");
@@ -484,6 +573,245 @@ async function removeDoc(id){
   keys.forEach(k => t.objectStore("chunks").delete(k));
   await done(t); unindexDoc(id);
 }
+
+/* ------------------------------------------------------------ lecture des scans (OCR, Tesseract)
+   Chaque page est nettoyée (ombres, contraste, redressement) avant d'être lue. Si la lecture est
+   mauvaise, d'autres réglages sont essayés (sens de la page, débruitage) et la meilleure est gardée. */
+const OCR = {running:false, stop:false, checking:""};
+const GOOD = 80, HARD = 70;   // fiabilité (%) : au-dessus de GOOD on s'arrête là ; sous HARD la page est signalée
+
+function toGray(cv){
+  const w = cv.width, h = cv.height, d = cv.getContext("2d", {willReadFrequently:true}).getImageData(0, 0, w, h).data;
+  const g = new Uint8ClampedArray(w * h);
+  for (let i = 0, j = 0; i < g.length; i++, j += 4) g[i] = (d[j] * 77 + d[j + 1] * 150 + d[j + 2] * 29) >> 8;
+  return {w, h, g};
+}
+// Rend le fond uniformément blanc (ombres, papier jauni) et l'encre bien noire
+function flatten({w, h, g}){
+  const B = 32, bw = Math.ceil(w / B), bh = Math.ceil(h / B), bg = new Float32Array(bw * bh), hist = new Uint32Array(256);
+  for (let by = 0; by < bh; by++) for (let bx = 0; bx < bw; bx++){
+    hist.fill(0); let n = 0;
+    for (let y = by * B; y < Math.min(h, by * B + B); y += 2) for (let x = bx * B; x < Math.min(w, bx * B + B); x += 2){ hist[g[y * w + x]]++; n++; }
+    let k = 0, v = 255; while (v > 0 && (k += hist[v]) < n * .2) v--;
+    bg[by * bw + bx] = Math.max(v, 70);
+  }
+  const sm = new Float32Array(bw * bh);
+  for (let y = 0; y < bh; y++) for (let x = 0; x < bw; x++){
+    let s = 0, n = 0;
+    for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++){ const X = x + i, Y = y + j; if (X >= 0 && Y >= 0 && X < bw && Y < bh){ s += bg[Y * bw + X]; n++; } }
+    sm[y * bw + x] = s / n;
+  }
+  const out = new Uint8ClampedArray(w * h);
+  hist.fill(0);
+  for (let y = 0; y < h; y++){
+    const fy = Math.min(bh - 1, Math.max(0, y / B - .5)), y0 = fy | 0, y1 = Math.min(bh - 1, y0 + 1), ty = fy - y0;
+    for (let x = 0; x < w; x++){
+      const fx = Math.min(bw - 1, Math.max(0, x / B - .5)), x0 = fx | 0, x1 = Math.min(bw - 1, x0 + 1), tx = fx - x0;
+      const b = (sm[y0 * bw + x0] * (1 - tx) + sm[y0 * bw + x1] * tx) * (1 - ty) + (sm[y1 * bw + x0] * (1 - tx) + sm[y1 * bw + x1] * tx) * ty;
+      const v = Math.min(255, g[y * w + x] * 255 / b) | 0; out[y * w + x] = v; hist[v]++;
+    }
+  }
+  let k = 0, ink = 0; while (ink < 200 && (k += hist[ink]) < w * h * .015) ink++;
+  let dark = 0; for (let v = 0; v < 215; v++) dark += hist[v];
+  const f = 255 / (240 - ink);
+  for (let i = 0; i < out.length; i++) out[i] = (out[i] - ink) * f;
+  return {w, h, g: out, blank: dark < w * h * .0006};
+}
+// Filtre médian 3 × 3 : efface les points parasites (fax, photocopies)
+function median({w, h, g}){
+  const out = new Uint8ClampedArray(g), a = new Uint8Array(9);
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++){
+    const i = y * w + x;
+    a[0] = g[i - w - 1]; a[1] = g[i - w]; a[2] = g[i - w + 1]; a[3] = g[i - 1]; a[4] = g[i]; a[5] = g[i + 1]; a[6] = g[i + w - 1]; a[7] = g[i + w]; a[8] = g[i + w + 1];
+    for (let m = 0; m < 5; m++){ let q = m; for (let n = m + 1; n < 9; n++) if (a[n] < a[q]) q = n; const v = a[m]; a[m] = a[q]; a[q] = v; }
+    out[i] = a[4];
+  }
+  return {w, h, g: out};
+}
+// Rotation à appliquer (degrés) pour redresser la page : celle pour laquelle les lignes de texte se détachent le mieux
+function skewAngle({w, h, g}){
+  const f = Math.max(1, Math.round(w / 800)), pts = [];
+  for (let y = f; y < h - f; y += f) for (let x = f; x < w - f; x += f) if (g[y * w + x] < 128) pts.push(x / f, y / f);
+  if (pts.length < 400) return 0;
+  const H = Math.ceil((w + h) / f) * 2, prof = new Uint32Array(H);
+  const score = deg => {
+    prof.fill(0); const c = Math.cos(deg * Math.PI / 180), s = Math.sin(deg * Math.PI / 180);
+    for (let i = 0; i < pts.length; i += 2) prof[(pts[i + 1] * c - pts[i] * s + H / 2) | 0]++;
+    let t = 0; for (let i = 1; i < H; i++){ const d = prof[i] - prof[i - 1]; t += d * d; } return t;
+  };
+  let best = 0, bs = score(0) * 1.02;
+  for (let a = -8; a <= 8; a += .5){ const v = score(a); if (v > bs){ bs = v; best = a; } }
+  for (let a = best - .4, end = best + .41; a <= end; a += .1){ const v = score(a); if (v > bs){ bs = v; best = a; } }
+  return Math.abs(best) < .15 ? 0 : -best;
+}
+function toCanvas({w, h, g}, deg = 0){
+  const src = document.createElement("canvas"); src.width = w; src.height = h;
+  const im = new ImageData(w, h), d = im.data;
+  for (let i = 0, j = 0; i < g.length; i++, j += 4){ d[j] = d[j + 1] = d[j + 2] = g[i]; d[j + 3] = 255; }
+  src.getContext("2d").putImageData(im, 0, 0);
+  if (!deg) return src;
+  const r = deg * Math.PI / 180, c = Math.abs(Math.cos(r)), s = Math.abs(Math.sin(r)), cv = document.createElement("canvas");
+  cv.width = Math.round(w * c + h * s); cv.height = Math.round(w * s + h * c);
+  const x = cv.getContext("2d", {willReadFrequently:true}); x.fillStyle = "#fff"; x.fillRect(0, 0, cv.width, cv.height);
+  x.imageSmoothingQuality = "high"; x.translate(cv.width / 2, cv.height / 2); x.rotate(r); x.drawImage(src, -w / 2, -h / 2);
+  free(src); return cv;
+}
+const free = cv => { cv.width = cv.height = 0; };   // Safari libère tard la mémoire des canvas
+
+async function renderPage(page, dpi = 300){
+  const base = page.getViewport({scale:1});
+  const scale = Math.min(dpi / 72, Math.sqrt(9.5e6 / (base.width * base.height)));   // A4 à 300 points par pouce
+  const vp = page.getViewport({scale}), cv = document.createElement("canvas");
+  cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);
+  const x = cv.getContext("2d", {willReadFrequently:true}); x.fillStyle = "#fff"; x.fillRect(0, 0, cv.width, cv.height);
+  await page.render({canvasContext: x, viewport: vp}).promise;
+  return cv;
+}
+async function recognize(worker, cv, opts = {}){
+  const {data} = await worker.recognize(cv, opts, {text:false, blocks:true});
+  const lines = [], all = [];
+  for (const b of data.blocks || []) for (const p of b.paragraphs) for (const l of p.lines){
+    const ws = l.words.filter(w => w.text.trim()), n = ws.reduce((a, w) => a + w.text.length, 0);
+    const c = ws.reduce((a, w) => a + w.confidence * w.text.length, 0) / (n || 1);
+    if (!n || c < 30) continue;   // signatures, tampons, taches
+    lines.push(ws.map(w => w.text).join(" ")); all.push(...ws);
+  }
+  const chars = all.reduce((a, w) => a + w.text.length, 0);
+  const conf = all.reduce((a, w) => a + w.confidence * w.text.length, 0) / (chars || 1);
+  const good = all.reduce((a, w) => a + (w.confidence >= 60 ? w.text.length : 0), 0);
+  return {t: tidy(lines.join("\n")), c: Math.round(conf), good};
+}
+function tidy(t){
+  return t.replace(/([a-zà-öø-ÿ]{2,})[-¬]\n([a-zà-öø-ÿ]{2,}\S*) ?/g, "$1$2\n")   // mots coupés en fin de ligne
+          .replace(/^(article|art\.)\s+[l|](er\b|\b|(?=[.\s:-]))/gim, "$1 1$2");  // « Article ler »
+}
+// Sens de la page : lit une bande centrale dans les quatre sens
+async function findRotation(worker, im){
+  const s = Math.min(im.w, im.h, 1500) | 0, x0 = (im.w - s) >> 1, y0 = (im.h - s) >> 1, g = new Uint8ClampedArray(s * s);
+  for (let y = 0; y < s; y++) g.set(im.g.subarray((y + y0) * im.w + x0, (y + y0) * im.w + x0 + s), y * s);
+  let best = 0, score = -1;
+  for (const rot of [0, 90, 180, 270]){
+    const cv = toCanvas({w:s, h:s, g}, rot), r = await recognize(worker, cv); free(cv);
+    const v = r.good * (rot ? 1 : 1.2); if (v > score){ score = v; best = rot; }
+  }
+  return best;
+}
+async function readPage(worker, page){
+  const cv = await renderPage(page), im = flatten(toGray(cv)); free(cv);
+  if (im.blank) return {t:"", c:100, blank:true};
+  let skew = skewAngle(im);
+  const attempt = async (img, deg) => { const c = toCanvas(img, deg), r = await recognize(worker, c); free(c); return r; };
+  let best = await attempt(im, skew);
+  if (best.c >= GOOD && best.good > 40) return best;
+  let rot = 0;
+  if (best.c < HARD || best.good <= 40){
+    rot = await findRotation(worker, im);
+    if (rot){
+      if (rot % 180){ const c = toCanvas(im, 90); skew = skewAngle(toGray(c)); free(c); }
+      const r = await attempt(im, rot + skew); if (r.good > best.good) best = r;
+    }
+  }
+  if (best.c < GOOD){ const r = await attempt(median(median(im)), rot + skew); if (r.good > best.good) best = r; }
+  return best;
+}
+
+async function startWorkers(n){
+  const T = (await import(TESSERACT + "tesseract.esm.min.js")).default, ws = [];
+  try{
+    for (let i = 0; i < n; i++){
+      const w = await T.createWorker("fra", 1, {workerPath: TESSERACT + "worker.min.js", corePath: TESSERACT_CORE, langPath: TESSERACT_LANG});
+      ws.push(w); await w.setParameters({tessedit_pageseg_mode: "3", user_defined_dpi: "300"});
+    }
+  }catch(e){ if (!ws.length) throw e; }
+  return ws;
+}
+// Lit les pages illisibles des accords donnés (ou une seule page, à la demande)
+async function runOcr(ids, onlyPage = 0){
+  if (OCR.running) return;
+  OCR.running = true; OCR.stop = false; $("#ocrstop").disabled = false;
+  const total = onlyPage ? 1 : ids.reduce((a, id) => a + (IDX.docs.get(id)?.toRead?.length || 0), 0);
+  let count = 0, workers = [], lock = null; const errs = [];
+  const show = t => { $("#ocrmsg").textContent = t; if (onlyPage) $("#sh-m").textContent = t; };
+  drawDocs(); if (onlyPage) $("#po").hidden = true;
+  show("Préparation de la lecture (la première fois, environ 5 Mo à télécharger)…"); $("#ocrbar").style.width = "0";
+  try{
+    lock = await navigator.wakeLock?.request("screen").catch(() => null);
+    const tablet = navigator.maxTouchPoints > 1;   // iPad : un seul lecteur, pour ménager la mémoire
+    workers = await startWorkers(tablet ? 1 : Math.max(1, Math.min(3, total, (navigator.hardwareConcurrency || 2) - 1)));
+    for (const id of ids){
+      if (OCR.stop) break;
+      let d = IDX.docs.get(id); if (!d) continue;
+      let task = null;
+      try{
+        const buf = await (await reqP(tx(["files"]).objectStore("files").get(id))).arrayBuffer();
+        const raw = await pdfPages(buf), o = await openPdf(buf), read = {...d.ocr}; task = o.task;
+        const queue = onlyPage ? [onlyPage] : raw.filter(([n, , bad]) => bad && !read[n]).map(p => p[0]);
+        await Promise.all(workers.map(async w => {
+          while (queue.length && !OCR.stop){
+            const n = queue.shift(); show(`Lecture ${Math.min(count + 1, total)}/${total} : ${d.title}, page ${n}…`);
+            const page = await o.pdf.getPage(n), r = await readPage(w, page), old = raw[n - 1][1]; page.cleanup();
+            // on garde l'ancien texte s'il est meilleur que la nouvelle lecture
+            const keep = old.trim().length >= 80 && wordStats(old).common > wordStats(r.t).common;
+            read[n] = keep ? {t: old, c: 100, kept: true} : {t: r.t || old, c: r.blank || !r.t ? (r.blank ? 100 : 0) : r.c};
+            if (onlyPage && keep) errs.push("le texte déjà présent est meilleur que la nouvelle lecture, il est conservé");
+            count++; $("#ocrbar").style.width = 100 * count / total + "%";
+          }
+        }));
+        if (IDX.docs.has(id)) await saveText({...d, ocr: read}, raw);
+      }catch(e){ errs.push(`${d.title} : ${e.message || e}`); }
+      finally{ if (task) await task.destroy(); }
+      drawDocs();
+    }
+  }catch(e){ errs.push("le module de lecture n'a pas pu démarrer (" + (e.message || e) + "). Vérifiez la connexion Internet."); }
+  await Promise.all(workers.map(w => w.terminate())); lock?.release();
+  OCR.running = false; OCR.last = errs.length ? "⚠ " + errs.join(" · ") : `${count} page(s) lue(s).`;
+  drawDocs(); render();
+  if (onlyPage && viewer){ $("#sh-m").textContent = OCR.last; viewer.text = true; drawPage(); }
+}
+// Accords importés avant cette version : repère une fois pour toutes leurs pages illisibles
+async function checkOldDocs(){
+  const old = [...IDX.docs.values()].filter(d => !d.sig);
+  for (const [i, d] of old.entries()){
+    OCR.checking = `Vérification des accords déjà importés (lisibilité, doublons) : ${i + 1}/${old.length}…`; drawOcrBox();
+    try{
+      if (d.type !== "pdf"){
+        const text = [...IDX.chunks.values()].filter(c => c.doc_id === d.id).map(c => c.text).join("\n");
+        d.sig = signature(text); nearCache = null;
+        if (IDX.docs.has(d.id)) await reqP(tx(["docs"], "readwrite").objectStore("docs").put(d));
+        continue;
+      }
+      const blob = await reqP(tx(["files"]).objectStore("files").get(d.id)); if (!blob) continue;
+      const pages = await pdfPages(await blob.arrayBuffer());
+      if (IDX.docs.has(d.id) && !IDX.docs.get(d.id).sig) await saveText(d, pages);
+    }catch(e){ console.warn(d.name, e); }
+  }
+  OCR.checking = ""; if (old.length) drawDocs();
+}
+const pct = v => Math.floor(v * 100) + " %";
+const fmtSize = n => n >= 1e6 ? (n / 1e6).toFixed(1).replace(".", ",") + " Mo" : Math.max(1, Math.round(n / 1e3)) + " Ko";
+const facts = d => [fmtDate(d.date), "fichier " + d.name, d.pages + " p.", fmtSize(d.size)].filter(Boolean).join(", ");
+const hardPages = d => Object.keys(d.ocr || {}).map(Number).filter(n => d.ocr[n].c < HARD);
+function readingState(d){
+  let h = "";
+  if (d.toRead?.length) h += `<div class="w">⚠ ${d.toRead.length} page(s) sans texte lisible (scan)</div>` +
+    (OCR.running ? "" : `<button class="btn ghost small" data-read="${d.id}">Lire ce scan</button>`);
+  else if (d.warning) h += `<div class="w">⚠ ${esc(d.warning)}</div>`;
+  const read = Object.values(d.ocr || {}).filter(r => r.t && !r.kept), hard = hardPages(d);
+  if (read.length) h += `<div class="g">✓ ${read.length} page(s) lue(s) par OCR, fiabilité ${Math.round(read.reduce((a, r) => a + r.c, 0) / read.length)} %</div>`;
+  const near = nearDocs().get(d.id);
+  if (near) h += `<div class="w">≈ Texte identique à ${pct(near[1])} à <button class="link" data-near="${near[0].id}">${esc(near[0].title)}</button> (${esc(facts(near[0]))}) : doublon à vérifier</div>`;
+  if (hard.length) h += `<div class="w">⚠ Lecture difficile, à vérifier : ${hard.slice(0, 12).map(n => `<button class="link" data-page="${n}">p. ${n}</button>`).join(", ")}${hard.length > 12 ? "…" : ""}</div>`;
+  return h;
+}
+function drawOcrBox(){
+  const docs = [...IDX.docs.values()].filter(d => d.toRead?.length), n = docs.reduce((a, d) => a + d.toRead.length, 0);
+  $("#ocrbox").hidden = !(OCR.running || OCR.checking || n || OCR.last);
+  $("#ocrstop").hidden = $("#ocrbarbox").hidden = !OCR.running; $("#ocrgo").hidden = OCR.running || !n;
+  if (OCR.running) return;
+  $("#ocrgo").textContent = `Lire les ${n} page(s) scannée(s)`;
+  $("#ocrmsg").textContent = OCR.checking || [OCR.last, n ? `${docs.length} accord(s) contiennent des pages sans texte lisible. La lecture se fait sur cet appareil, rien n'est envoyé.` : ""].filter(Boolean).join(" ");
+}
+
 
 /* ------------------------------------------------------------ IA locale (WebLLM / WebGPU) */
 const AI = {lib:null, engine:null, loading:false, model:null, f16:false, list:[]};
@@ -653,8 +981,11 @@ async function openDoc(docId, page){
       const lib = await getPdfjs();
       const task = lib.getDocument({data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported:false});
       const pdf = await task.promise;
-      viewer = {pdf, task, page: Math.min(Math.max(page || 1, 1), pdf.numPages)};
-      $("#sh-a").innerHTML = `<button class="btn ghost" id="pv">‹ Préc.</button><span id="pn" class="note" style="margin:0 6px"></span><button class="btn ghost" id="nx">Suiv. ›</button>`;
+      viewer = {docId, pdf, task, page: Math.min(Math.max(page || 1, 1), pdf.numPages)};
+      $("#sh-a").innerHTML = `<button class="btn ghost" id="pv">‹ Préc.</button><span id="pn" class="note" style="margin:0 6px"></span><button class="btn ghost" id="nx">Suiv. ›</button>
+        <button class="btn ghost" id="pt">Texte lu</button><button class="btn ghost" id="po">Relire la page (OCR)</button>`;
+      $("#pt").onclick = () => { viewer.text = !viewer.text; drawPage(); };
+      $("#po").onclick = () => runOcr([docId], viewer.page);
       $("#pv").onclick = () => { if (viewer.page > 1){ viewer.page--; drawPage(); } };
       $("#nx").onclick = () => { if (viewer.page < viewer.pdf.numPages){ viewer.page++; drawPage(); } };
       drawPage();
@@ -668,14 +999,22 @@ async function openDoc(docId, page){
   }
 }
 async function drawPage(){
-  const {pdf} = viewer, page = await pdf.getPage(viewer.page);
+  const v = viewer, {pdf} = v, n = v.page, page = await pdf.getPage(n), read = IDX.docs.get(v.docId)?.ocr?.[n];
+  $("#pn").textContent = `Page ${n} / ${pdf.numPages}`;
+  $("#pt").textContent = v.text ? "Voir la page" : "Texte lu"; $("#po").hidden = !!read || OCR.running;
+  if (v.text){
+    const txt = read?.t ?? await pageText(page);
+    if (viewer !== v || v.page !== n || !v.text) return;
+    $("#sh-b").style.whiteSpace = "pre-wrap"; $("#sh-b").textContent = txt.trim() || "Aucun texte lu sur cette page."; return;
+  }
+  $("#sh-b").style.whiteSpace = "normal";
   const box = $("#sh-b"), w = box.clientWidth - 40, base = page.getViewport({scale:1});
   const scale = Math.min(2.5, w / base.width), dpr = window.devicePixelRatio || 1;
   const vp = page.getViewport({scale: scale * dpr}), cv = document.createElement("canvas");
   cv.width = vp.width; cv.height = vp.height; cv.style.width = vp.width / dpr + "px";
   await page.render({canvasContext: cv.getContext("2d"), viewport: vp}).promise;
+  if (viewer !== v || v.page !== n || v.text) return;
   box.innerHTML = ""; box.appendChild(cv); box.scrollTop = 0;
-  $("#pn").textContent = `Page ${viewer.page} / ${pdf.numPages}`;
 }
 function showExcerpt(s){
   $("#sh-t").textContent = `${s.n ? "S" + s.n + " — " : ""}${s.title}`; $("#sh-m").textContent = meta(s);
@@ -692,23 +1031,38 @@ function drawDocs(){
   const f = norm($("#docfilter").value || "");
   const docs = [...IDX.docs.values()].sort((a, b) => (b.date || "0").localeCompare(a.date || "0") || a.title.localeCompare(b.title));
   const list = docs.filter(d => !f || norm(d.title + " " + d.name).includes(f));
-  const warn = docs.filter(d => d.warning).length;
-  $("#docnote").textContent = `${docs.length} accord(s) · ${IDX.chunks.size} passages indexés` + (warn ? ` · ${warn} à vérifier (scans)` : "");
+  $("#docnote").textContent = `${docs.length} accord(s) · ${IDX.chunks.size} passages indexés`;
   $("#doclist").innerHTML = list.map(d => `<div class="doc" data-id="${d.id}"><span class="ico">${esc((d.type || "").toUpperCase())}</span>
     <span><div class="t">${esc(d.title)}</div><div class="m">${esc([fmtDate(d.date), d.pages + " p.", d.name].filter(Boolean).join(" · "))}</div>
-    ${d.warning ? `<div class="w">⚠ ${esc(d.warning)}</div>` : ""}</span><button class="del" data-del="${d.id}" aria-label="Supprimer">🗑</button></div>`).join("")
+    ${readingState(d)}</span><button class="del" data-del="${d.id}" aria-label="Supprimer">🗑</button></div>`).join("")
     || `<div class="note">Aucun accord pour l'instant.</div>`;
+  drawOcrBox();
 }
 async function importFiles(files){
-  let ok = 0, skip = 0; const errs = [];
+  const added = [], errs = [], twins = [], known = [], homonyms = [], seen = new Map();
+  $("#importreport").innerHTML = "";
   for (const [i, f] of files.entries()){
     $("#docnote").textContent = `Import ${i + 1}/${files.length} : ${f.name}…`;
-    try{ const r = await importFile(f); r.skipped ? skip++ : ok++; }
-    catch(e){ errs.push(`${f.name} : ${e.message || e}`); }
+    try{
+      const r = await importFile(f);
+      // doublon : même contenu qu'un accord d'un autre nom, ou qu'un autre fichier de cette sélection
+      if (r.same) (r.same.name !== f.name || seen.has(r.digest) ? twins : known).push([f.name, r.same]);
+      else { added.push(r.doc); if (r.homonym) homonyms.push([r.doc, r.homonym]); }
+      seen.set(r.digest, f.name);
+    }catch(e){ errs.push(`${f.name} : ${e.message || e}`); }
   }
   drawDocs(); status(); render();
-  $("#docnote").insertAdjacentHTML("beforeend", ` — ${ok} importé(s)` + (skip ? `, ${skip} déjà présent(s)` : ""));
-  if (errs.length) $("#docnote").insertAdjacentHTML("afterend", `<div class="err">${errs.map(esc).join("<br>")}</div>`);
+  const link = d => `<button class="link" data-open="${d.id}">${esc(d.title)}</button> (${esc(facts(d))})`;
+  const list = (title, rows, line) => rows.length ? `<h4>${title}</h4><ul>${rows.map(x => `<li>${line(x)}</li>`).join("")}</ul>` : "";
+  // le total doit correspondre au nombre de fichiers choisis, pour vérifier qu'il n'en manque pas
+  const sum = [[added.length, "importé(s)"], [twins.length, "doublon(s)"], [known.length, "déjà importé(s)"], [errs.length, "en erreur"]].filter(x => x[0]);
+  $("#importreport").innerHTML = `<div class="report"><b>${files.length} fichier(s) choisi(s) : ${sum.map(x => x.join(" ")).join(", ")}</b>` +
+    list(`Doublons, non importés`, twins, ([n, d]) => `Le fichier « ${esc(n)} » a exactement le même contenu que ${link(d)}. Si ce devait être un autre accord, il reste à télécharger.`) +
+    list(`Même nom, contenu différent : les deux sont gardés`, homonyms, ([d, o]) => {
+      const v = similarity(d.sig, o.sig);
+      return `Nouveau : ${link(d)}<br>Déjà présent : ${link(o)}<br>${d.sig.length && o.sig?.length ? `Textes identiques à ${pct(v)}. ` : ""}<button class="link" data-rm="${o.id}">Supprimer l'ancien</button>`; }) +
+    list(`En erreur, non importés`, errs, esc) +
+    (known.length ? `<details><summary>${known.length} fichier(s) déjà importé(s) sous le même nom</summary><ul>${known.map(([, d]) => `<li>${link(d)}</li>`).join("")}</ul></details>` : "") + `</div>`;
 }
 let confirmTimer = null;
 function confirmBtn(btn, label, action){
@@ -743,8 +1097,17 @@ $("#thread").addEventListener("click", e => {
 $("#doclist").addEventListener("click", e => {
   const del = e.target.closest("[data-del]");
   if (del){ e.stopPropagation(); confirmBtn(del, "Confirmer ?", async () => { await removeDoc(+del.dataset.del); drawDocs(); status(); }); return; }
+  const rd = e.target.closest("[data-read]"); if (rd){ runOcr([+rd.dataset.read]); return; }
+  const nr = e.target.closest("[data-near]"); if (nr){ openDoc(+nr.dataset.near, 1); return; }
+  const pg = e.target.closest("[data-page]"); if (pg){ openDoc(+pg.closest(".doc").dataset.id, +pg.dataset.page); return; }
   const d = e.target.closest(".doc"); if (d) openDoc(+d.dataset.id, 1);
 });
+$("#importreport").addEventListener("click", e => { const b = e.target.closest("[data-open]"); if (b) openDoc(+b.dataset.open, 1);
+  const rm = e.target.closest("[data-rm]");
+  if (rm) confirmBtn(rm, "Confirmer la suppression ?", async () => { await removeDoc(+rm.dataset.rm); rm.replaceWith("Ancien supprimé."); drawDocs(); status(); });
+});
+$("#ocrgo").onclick = () => runOcr([...IDX.docs.values()].filter(d => d.toRead?.length).map(d => d.id));
+$("#ocrstop").onclick = () => { OCR.stop = true; $("#ocrstop").disabled = true; $("#ocrmsg").textContent = "Arrêt après la page en cours…"; };
 $("#sh-x").onclick = closeSheet; $("#sheetbg").onclick = closeSheet;
 $("#modes").onclick = e => { const b = e.target.closest("button[data-mode]"); if (b) setMode(b.dataset.mode); };
 const ta = $("#q");
@@ -775,7 +1138,7 @@ $("#wipe").onclick = e => confirmBtn(e.currentTarget, "Confirmer : tout supprime
 (async () => {
   try{ db = await openDB(); await loadAll(); }
   catch(e){ $("#status").textContent = "Stockage indisponible"; alertThread("Le stockage local est indisponible (navigation privée ?) : " + e.message); }
-  setMode(mode); render(); status();
+  setMode(mode); render(); status(); checkOldDocs();
   const g = await gpuInfo(); $("#gpu").textContent = g.msg;
   if (!g.ok){ $("#loadai").disabled = true; }
   else { await fillModels(); if (pref.get("autoload", false)) loadAI().then(status); }
