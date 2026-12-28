@@ -1357,7 +1357,7 @@ function confOf(l){
 }
 const never = () => false;
 // Case de tableau : d'autres textes bien lus sur la même rangée. Une croix ou un sigle isolé y a un sens
-const isCell = (l, ls) => { const m = ls.filter(x => x !== l && x.r === l.r && !x.s && !isDoubtful(x) && x.c >= 90); return m.length > 1 || m.some(x => x.t.length > 2 && !/^\W*\d+\W*$/.test(x.t)); };
+const isCell = (l, ls) => { const m = ls.filter(x => x !== l && x.r === l.r && !x.s && !isDoubtful(x) && x.c >= 90 && x.t.length < 40); return m.length > 1 || m.some(x => x.t.length > 2 && !/^\W*\d+\W*$/.test(x.t)); };
 // Ligne sans mots reconnaissables (tampon, signature, parasites) : inutile de la soumettre. Une ligne avec un nombre reste à vérifier
 function isNoise(l, D, ls = []){
   if (/\d/.test(l.t) || (l.t.length < 13 && isCell(l, ls))) return false;
