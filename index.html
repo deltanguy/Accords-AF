@@ -94,7 +94,8 @@
   .ans h3{border-top:1px solid var(--line);padding-top:14px;margin:20px 0 8px;color:var(--brand)}.ans h3:first-child{border:0;padding:0;margin-top:4px}.ans h4{margin:14px 0 4px;font-size:16px}
   .ans h3.key + p{background:var(--chip);border-left:4px solid var(--brand);border-radius:8px;padding:12px 14px;font-size:18px}
   .ans li{margin:5px 0}.ans blockquote{margin:8px 0;padding:4px 14px;border-left:3px solid var(--line);color:var(--muted)}
-  .tw{overflow-x:auto;margin:10px 0;border:1px solid var(--line);border-radius:12px}
+  .pics{white-space:normal}.pic{margin:14px 0}.pic img{display:block;max-width:100%;border:1px solid var(--line);border-radius:8px;background:#fff}.pic figcaption{color:var(--muted);font-size:14px;margin-top:6px}
+  .tw{white-space:normal;overflow-x:auto;margin:10px 0;border:1px solid var(--line);border-radius:12px}
   .tw table{border-collapse:collapse;width:100%;font-size:15px;line-height:1.45}.tw th{background:var(--chip);color:var(--brand);text-align:left;font-size:14px}
   .tw th,.tw td{padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}.tw tr:last-child td{border-bottom:0}.tw td:first-child{font-weight:600}
   .ans ol.flow{list-style:none;padding:0;counter-reset:f}.ans ol.flow li{counter-increment:f;position:relative;border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:10px 14px 10px 50px;margin:0 0 18px}
@@ -158,6 +159,8 @@
         <button class="btn ghost small" id="fixgo" hidden>Corriger</button>
         <button class="btn ghost small" id="linego" hidden>Revoir les lignes</button>
         <button class="btn ghost small" id="wordgo" hidden>Mots répétés</button>
+        <button class="btn small" id="zonego" hidden>Retrouver les tableaux</button>
+        <button class="btn ghost small" id="unsgo" hidden>Passages incertains</button>
         <button class="btn ghost small" id="ocrstop" hidden>Arrêter</button>
       </div>
       <div class="report" id="studybox" hidden>
@@ -175,6 +178,7 @@
         <button class="btn ghost small" id="ctlgo">Contrôler tous les textes</button>
         <button class="btn small" id="susgo" hidden>Relire</button>
         <button class="btn small" id="expgo" hidden>Exporter</button>
+        <button class="btn ghost small" id="figgo" hidden>Exporter les schémas</button>
         <button class="btn ghost small" id="impgo">Importer les réponses</button>
         <button class="btn ghost small" id="xstop" hidden>Arrêter</button>
         <input type="file" id="ansinput" accept=".json,application/json" multiple hidden>
@@ -333,10 +337,209 @@ async function openPdf(buf){
   const task = lib.getDocument({data: new Uint8Array(buf.slice(0)), isEvalSupported:false});
   return {task, pdf: await task.promise};
 }
-async function pageText(page){
-  const tc = await page.getTextContent();
+/* ------------------------------------------------------------ tableaux, graphes et schémas
+   Les traits de la page donnent les cases d'un tableau ; sans traits, ce sont les colonnes alignées. Chaque tableau est écrit
+   rangée par rangée (« | a | b | »), chaque dessin est signalé par une ligne « [Schéma ou graphique…] ».
+   Zone : {k: "t" tableau ou "f" figure, x, y, w, h (page redressée, 300 points par pouce), cols, rows, m: cases fusionnées, d: description importée} */
+const ZV = 1;   // version de ce repérage
+const FIG = "[Schéma ou graphique", isRow = l => /^\|.*\|$/.test(l), isRule = l => /^\|(?: --- \|)+$/.test(l);
+const mid = l => [l.x + l.w / 2, l.y + l.h / 2], within = (z, l, p = 0) => { const [x, y] = mid(l); return x > z.x - p && x < z.x + z.w + p && y > z.y - p && y < z.y + z.h + p; };
+// Longs traits fins, horizontaux ou verticaux : {p: position, a, b: extrémités}
+function findRules(im){
+  const f = Math.max(1, Math.round(im.w / 1240)), w = Math.floor(im.w / f), h = Math.floor(im.h / f), on = new Uint8Array(w * h);
+  for (let y = 0; y < h * f; y++){ const o = ((y / f) | 0) * w, r = y * im.w; for (let x = 0; x < w * f; x++) if (im.g[r + x] < (im.th || 165)) on[o + ((x / f) | 0)] = 1; }
+  const scan = (n, len, dp, dl, min) => {   // n lignes de longueur len ; dp, dl : pas dans le tableau
+    const segs = [], at = (p, i) => p >= 0 && p < n && on[p * dp + i * dl];
+    for (let p = 0; p < n; p++) for (let i = 0; i < len; i++){
+      if (!at(p, i)) continue; let j = i, last = i, k = 0;
+      for (; j < len && j - last <= 3; j++) if (at(p, j) || at(p - 1, j) || at(p + 1, j)){ last = j; k++; }
+      const L = last - i + 1; if (L >= min && k > .9 * L){
+        let u = 0, v = 0; for (let q = i; q <= last; q++){ if (at(p - 5, q) || at(p - 4, q)) u++; if (at(p + 5, q) || at(p + 4, q)) v++; }
+        const a = Math.min(u, v) / L, b = Math.max(u, v) / L; if (a < .22 && (b < .34 || b > .92 || L > .2 * w)) segs.push({p, a: i, b: last});
+      }
+      i = Math.max(i, last);
+    }
+    const out = [];
+    for (const s of segs){   // morceaux d'un même trait, même coupé ou un peu incliné
+      const o = out.find(o => Math.abs(o.q - s.p) <= 4 && s.a - o.b <= 28 && o.a - s.b <= 28);
+      if (o){ o.q = s.p; o.a = Math.min(o.a, s.a); o.b = Math.max(o.b, s.b); o.s += s.p; o.n++; o.iv.push([s.a, s.b]); } else out.push({q: s.p, a: s.a, b: s.b, s: s.p, n: 1, iv: [[s.a, s.b]]});
+    }
+    for (const o of out){ o.p = o.s / o.n; let e = -1; o.c = 0; for (const [a, b] of o.iv.sort((x, y) => x[0] - y[0])){ o.c += Math.max(0, b - Math.max(a, e + 1) + 1); e = Math.max(e, b); } }
+    return out.filter(o => o.c > .55 * (o.b - o.a + 1));
+  };
+  // part d'un bord de case où subsiste un trait mince, même en pointillé
+  const thin = (p, a, b, hz) => {
+    p = Math.round(p); let k = 0, n = 0; const dark = (q, i) => { const x = hz ? i : q, y = hz ? q : i; return x >= 0 && y >= 0 && x < w && y < h && on[y * w + x]; };
+    for (let i = Math.round(a) + 4; i < b - 4; i++){ n++; for (let q = p - 5; q <= p + 5; q++) if (dark(q, i)){ let u = q, v = q; while (dark(u - 1, i) && q - u < 9) u--; while (dark(v + 1, i) && v - q < 9) v++; if (v - u < 6) k++; break; } }
+    return n ? k / n : 0;
+  };
+  return {f, w, h, thin, H: scan(h, w, w, 1, Math.round(w * .04)), V: scan(w, h, 1, w, Math.round(w * .025))};
+}
+const cluster = (v, tol) => { const out = []; for (const x of [...v].sort((a, b) => a - b)){ const g = out.at(-1); if (g && x - g.at(-1) <= tol) g.push(x); else out.push([x]); } return out.map(g => g.reduce((a, b) => a + b, 0) / g.length); };
+const covered = (lines, p, a, b, tol) => { const iv = lines.filter(l => Math.abs(l.p - p) <= tol).flatMap(l => l.iv).sort((x, y) => x[0] - y[0]); let e = a, s = 0; for (const [u, v] of iv){ const x = Math.max(e, u), y = Math.min(b, v); if (y > x){ s += y - x; e = y; } } return s / (b - a || 1); };
+// Tableaux quadrillés et dessins au trait
+function findZones(im){
+  const {f, w, h, H, V, thin} = findRules(im), all = [...H.map(l => ({...l, hz: 1})), ...V], up = all.map((_, i) => i), root = i => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; };
+  for (let i = 0; i < H.length; i++) for (let j = 0; j < V.length; j++){ const a = H[i], b = V[j]; if (b.p > a.a - 9 && b.p < a.b + 9 && a.p > b.a - 9 && a.p < b.b + 9) up[root(i)] = root(H.length + j); }
+  const groups = new Map(); all.forEach((l, i) => { const r = root(i); groups.has(r) ? groups.get(r).push(l) : groups.set(r, [l]); });
+  const zones = [], boxes = [];
+  for (const g of groups.values()){
+    const Hs = g.filter(l => l.hz), Vs = g.filter(l => !l.hz); if (!Hs.length || !Vs.length) continue;
+    const x0 = Math.min(...Hs.map(l => l.a), ...Vs.map(l => l.p)), x1 = Math.max(...Hs.map(l => l.b), ...Vs.map(l => l.p)), y0 = Math.min(...Vs.map(l => l.a), ...Hs.map(l => l.p)), y1 = Math.max(...Vs.map(l => l.b), ...Hs.map(l => l.p));
+    const edge = (v, a, b) => { const c = cluster(v, 9); if (c[0] - a > 22) c.unshift(a); if (b - c.at(-1) > 22) c.push(b); return c; };
+    const cols = edge(Vs.map(l => l.p), x0, x1), rows = edge(Hs.map(l => l.p), y0, y1), C = cols.length - 1, R = rows.length - 1, z = {x: x0, y: y0, w: x1 - x0, h: y1 - y0};
+    const side = (l, p, a, b) => covered(l, p, a, b, 9), frame = [side(Hs, rows[0], x0, x1), side(Hs, rows[R], x0, x1), side(Vs, cols[0], y0, y1), side(Vs, cols[C], y0, y1)].map(v => v > .6);
+    // traits qui ne rejoignent rien : barres d'un graphique, flèches
+    const loose = Vs.filter(v => [v.a, v.b].some(e => e - y0 > 14 && y1 - e > 14 && !Hs.some(l => Math.abs(l.p - e) < 14 && v.p > l.a - 12 && v.p < l.b + 12))).length + Hs.filter(l => [l.a, l.b].some(e => e - x0 > 14 && x1 - e > 14 && !Vs.some(v => Math.abs(v.p - e) < 14 && l.p > v.a - 12 && l.p < v.b + 12))).length;
+    let walls = 0, solid = 0; for (let r = 0; r <= R; r++) for (let c = 0; c <= C; c++){ if (c < C){ walls++; if (side(Hs, rows[r], cols[c], cols[c + 1]) > .5) solid++; } if (r < R){ walls++; if (side(Vs, cols[c], rows[r], rows[r + 1]) > .5) solid++; } }
+    const grid = (frame[0] && frame[1]) || (frame[2] && frame[3]) || (C > 1 && R > 1 && solid > .6 * walls);
+    if (C === 1 && R === 1 || (grid && C === 1)){ boxes.push(z); continue; }
+    if (grid && (loose <= .4 * g.length || solid > .6 * walls)){
+      const m = Array.from({length: R * C}, (_, i) => i), top = i => { while (m[i] !== i) i = m[i]; return i; }, join = (a, b) => { a = top(a); b = top(b); if (a < b) m[b] = a; else m[a] = b; };
+      for (let r = 0; r < R; r++) for (let c = 0; c < C; c++){
+        if (c + 1 < C && covered(Vs, cols[c + 1], rows[r] + 3, rows[r + 1] - 3, 9) < .4 && thin(cols[c + 1], rows[r], rows[r + 1], 0) < .5) join(r * C + c, r * C + c + 1);
+        if (r + 1 < R && covered(Hs, rows[r + 1], cols[c] + 3, cols[c + 1] - 3, 9) < .4 && thin(rows[r + 1], cols[c], cols[c + 1], 1) < .5) join(r * C + c, (r + 1) * C + c); }
+      const M = m.map((_, i) => top(i)); zones.push({k: "t", ...z, cols, rows, ...(M.some((x, i) => x !== i) && {m: M})});
+    } else if (z.w > .13 * w && z.h > .035 * h && g.length > 3) zones.push({k: "f", ...z}); else boxes.push(z);
+  }
+  // petits cadres voisins : un organigramme, même si ses flèches ne touchent pas les cadres
+  const near = (a, b, p) => a.x < b.x + b.w + p && b.x < a.x + a.w + p && a.y < b.y + b.h + p && b.y < a.y + a.h + p;
+  const join = (a, b) => { const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y); return {...a, x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y, n: (a.n || 1) + (b.n || 1)}; };
+  let figs = [...zones.filter(z => z.k === "f").map(z => ({...z, n: 3})), ...boxes.filter(b => b.w < .45 * w && b.w > .04 * w && b.h > 18 && b.h < .3 * h).map(b => ({k: "f", ...b, n: 1}))];
+  for (let again = true; again;){ again = false; for (let i = 0; i < figs.length && !again; i++) for (let j = i + 1; j < figs.length && !again; j++) if (near(figs[i], figs[j], .055 * w)){ figs[i] = join(figs[i], figs[j]); figs.splice(j, 1); again = true; } }
+  const tabs = zones.filter(z => z.k === "t"), inside = (a, b) => a.x > b.x - 9 && a.y > b.y - 9 && a.x + a.w < b.x + b.w + 9 && a.y + a.h < b.y + b.h + 9;
+  figs = figs.filter(z => z.n > 2 && !tabs.some(t => inside(z, t))).map(({n, ...z}) => ({...z, x: Math.max(0, z.x - 24), y: Math.max(0, z.y - 24), w: z.w + 48, h: z.h + 48}));
+  const S = v => Math.round(v * f);
+  return [...tabs.filter(t => !tabs.some(o => o !== t && inside(t, o)) && !figs.some(o => inside(t, o))), ...figs].map(z => ({...z, x: S(z.x), y: S(z.y), w: S(z.w), h: S(z.h), ...(z.cols && {cols: z.cols.map(S), rows: z.rows.map(S)})})).sort((a, b) => a.y - b.y);
+}
+// Rangées de texte : morceaux à la même hauteur, de gauche à droite
+function visualRows(ls){
+  const out = []; for (const l of [...ls].sort((p, q) => p.y + p.h / 2 - q.y - q.h / 2)){ const m = l.y + l.h / 2, r = out.findLast(r => Math.abs(r.m - m) < .5 * Math.min(r.h, l.h)); if (r) r.a.push(l); else out.push({m, h: l.h, a: [l]}); }
+  for (const r of out) r.a.sort((p, q) => p.x - q.x); return out.sort((p, q) => p.m - q.m);
+}
+// Tableaux sans traits : au moins trois rangées dont les colonnes sont séparées par les mêmes blancs
+function alignedZones(ls, pad = 0){   // pad : marge des cadres du lecteur, en part de la hauteur
+  const hs = ls.map(l => l.h).sort((a, b) => a - b), H = hs[hs.length >> 1] || 40, out = [], rows = visualRows(ls.filter(l => l.t.trim() && l.h < 2.2 * H)).map(r => {
+    const b = []; for (const l of r.a){ const p = b.at(-1), x0 = l.x + pad * l.h, x1 = l.x + l.w - pad * l.h; if (p && x0 - p.x1 < .95 * H){ p.x1 = Math.max(p.x1, x1); p.t += " " + l.t; } else b.push({x0, x1, t: l.t}); } return {...r, b}; });
+  const gaps = rs => { const iv = rs.flatMap(r => r.b.map(b => [b.x0, b.x1])).sort((p, q) => p[0] - q[0]), g = []; let e = iv[0]?.[1]; for (const [a, b] of iv){ if (a - e > (rs.length > 1 ? .35 : .8) * H) g.push([e, a]); e = Math.max(e, b); } return g; };
+  const steps = rs => { const d = rs.slice(1).map((r, k) => r.m - rs[k].m).sort((a, b) => a - b); return d[d.length >> 1]; };
+  for (let i = 0; i < rows.length; i++){
+    if (rows[i].b.length < 2 || (rows[i + 1]?.b.length > rows[i].b.length && rows[i + 2]?.b.length > rows[i].b.length)) continue; let run = [rows[i]], extra = [], g = gaps(run), j = i + 1, skip = 0, end = i;
+    for (; j < rows.length; j++){
+      const r = rows[j], step = r.m - rows[j - 1].m; if (step > 3.4 * H || (run.length > 2 && step > 1.9 * steps(run))) break;
+      if (r.b.length < 2){ if (++skip > 2) break; extra.push(r); continue; }
+      const k = gaps([...run, r]); if (!k.length || (run.length > 1 && k.length < g.length && k.length < 2)) break;
+      run.push(r); g = k; skip = 0; end = j;
+    }
+    const C = g.length + 1, first = Math.min(...run.map(r => r.b[0].x0)), last = Math.max(...run.map(r => r.b.at(-1).x1)), cells = run.map(r => { const c = Array(C).fill(""); for (const b of r.b) c[g.filter(q => (b.x0 + b.x1) / 2 > (q[0] + q[1]) / 2).length] += " " + b.t; return c.map(t => t.trim()); });
+    const rest = cells.flatMap(c => c.slice(1)).filter(Boolean), num = rest.filter(t => /\d/.test(t)).length / (rest.length || 1), long = rest.filter(t => t.length > 45).length / (rest.length || 1), marks = cells.filter(c => /^\W*(?:[\da-z]{1,3}|[ivx]+)?\W*$/i.test(c[0])).length / run.length;
+    const dots = cells.filter(c => /\.{4}|…{2}|(?:\. ){3}/.test(c.join(" "))).length / run.length;
+    // phrases dont les mots sont très espacés, et non des colonnes
+    const prose = Array.from({length: C - 1}, (_, c) => cells.map(r => r[c + 1]).filter(Boolean)).some(v => v.filter(t => /^\p{Ll}/u.test(t.trim()) && t.trim().split(/\s+/).length > 4).length >= .5 * v.length);
+    const ok = !prose && run.length > 2 && dots < .4 && (C > 2 ? num > .3 && long < .35 && cells.filter(c => c.filter(Boolean).length > 2).length > 1 : num > .6 && long < .2 && marks < .5);
+    if (!ok) continue;
+    // rangées d'en-tête juste au-dessus, dont les titres sont parfois plus larges que les colonnes
+    let sep = g.map(q => [...q]); const heads = [];
+    for (let k = i - 1; k >= 0 && heads.length < 3 && (heads[0] || run[0]).m - rows[k].m < 2.4 * H; k--){
+      const a = rows[k].a.map(l => ({x0: l.x + pad * l.h, x1: l.x + l.w - pad * l.h, t: l.t})).reduce((o, l) => { const q = o.at(-1); if (q && l.x0 - q.x1 < .4 * H){ q.x1 = l.x1; q.t += l.t; } else o.push(l); return o; }, []), next = sep.map(q => [...q]); let last = -1, fit = a.length > 1 && a.every(l => l.t.length < 45);
+      // deux titres lus d'un seul tenant : coupés à la limite des colonnes
+      for (let q = 0; fit && q < a.length; q++){ const l = a[q], c = sep.map(v => (v[0] + v[1]) / 2).find(x => x > l.x0 + H && x < l.x1 - H); if (c && /\S\s+\S/.test(l.t)) a.splice(q, 1, {x0: l.x0, x1: c - 2, t: l.t}, {x0: c + 2, x1: l.x1, t: l.t}); }
+      for (const l of a){ const c = sep.filter(q => (l.x0 + l.x1) / 2 > (q[0] + q[1]) / 2).length; if (c === last) fit = false; last = c; if (c < next.length) next[c][0] = Math.max(next[c][0], l.x1); if (c) next[c - 1][1] = Math.min(next[c - 1][1], l.x0); }
+      if (!fit || next.some(q => q[1] - q[0] < 2)) break; sep = next; heads.unshift({...rows[k], b: a});
+    }
+    g = sep; run = [...heads, ...run];
+    // une rangée sans étiquette dans la première colonne complète la rangée étiquetée la plus proche
+    const body = [...run, ...extra.filter(r => r.m < rows[end].m && r.b[0].x1 - r.b[0].x0 < .6 * (last - first))].sort((a, b) => a.m - b.m), lead = body.filter(r => r.b[0].x0 < (g[0][0] + g[0][1]) / 2), starts = [];
+    if (lead.length < 2) continue;
+    const val = body.findIndex(r => r.b.some((b, k) => (k || b.x0 > g[0][1] - 5) && /\d/.test(b.t)));   // titres sur deux ou trois lignes, sans chiffre
+    const own = body.map(r => lead.reduce((a, q) => Math.abs(q.m - r.m) < Math.abs(a.m - r.m) - .15 * H ? q : a)); if (val > 1 && val < 4 && body.slice(1, val).every((r, k) => r.m - body[k].m < 1.7 * H)) own.fill(own[0], 0, val);
+    body.forEach((r, k) => { if (!k || own[k] !== own[k - 1]) starts.push(r); });
+    const yy = [body[0].m - body[0].h * .7, ...starts.slice(1).map(r => { const p = body[body.indexOf(r) - 1]; return (p.m + r.m) / 2; }), body.at(-1).m + body.at(-1).h * .7], cols = [Math.min(first, ...heads.map(r => r.b[0].x0)) - .3 * H, ...g.map(q => (q[0] + q[1]) / 2), Math.max(last, ...heads.map(r => r.b.at(-1).x1)) + .3 * H];
+    out.push({k: "t", al: 1, x: Math.round(cols[0]), y: Math.round(yy[0]), w: Math.round(cols.at(-1) - cols[0]), h: Math.round(yy.at(-1) - yy[0]), cols: cols.map(Math.round), rows: yy.map(Math.round)});
+    i = end;
+  }
+  return out;
+}
+// Étend un dessin aux petits textes qui le bordent : graduations, légende, titre
+function growFigure(z, ls){
+  if (z.k !== "f") return z; const add = (a, l) => { const x = Math.min(a.x, l.x - 8), y = Math.min(a.y, l.y - 8); return {...a, x: Math.round(x), y: Math.round(y), w: Math.round(Math.max(a.x + a.w, l.x + l.w + 8) - x), h: Math.round(Math.max(a.y + a.h, l.y + l.h + 8) - y)}; };
+  const small = ls.filter(l => l.t.trim() && l.t.length < 45 && !/[.:;]\s*$/.test(l.t) && !HEAD_RE.test(l.t.trim()) && !within(z, l)); let out = z;
+  for (const l of small){ const y = l.y + l.h / 2; if (y > z.y && y < z.y + z.h && l.w < .25 * z.w && l.x < z.x + z.w + 100 && l.x + l.w > z.x - 100) out = add(out, l); }
+  for (const l of small){ const x = l.x + l.w / 2; if (x > z.x && x < z.x + z.w && l.w < .5 * z.w && l.y < z.y + z.h + 45 && l.y + l.h > z.y - 20) out = add(out, l); }
+  return out;
+}
+// Un tableau aux traits incomplets ressemble à un dessin : ses colonnes alignées le trahissent
+const asTable = (z, ls, pad) => { if (z.k !== "f") return [z]; const mine = ls.filter(l => within(z, l)), al = alignedZones(mine, pad); return al.length && mine.filter(l => al.some(a => within(a, l, 6))).length > .6 * mine.length ? al : [z]; };
+const words2 = t => t.split(/\s+/).filter(Boolean);
+// Répartit les mots d'une ligne entre les morceaux relus case par case
+function splitLike(t, parts){
+  const W = words2(t), bare = s => norm(s).replace(/\s/g, ""), P = parts.map(bare), n = W.length, k = P.length, best = Array.from({length: k + 1}, () => Array(n + 1).fill(-1e9)), from = best.map(r => r.slice()); best[0][0] = 0;
+  const gain = (a, b) => { const s = bare(a), m = Math.max(s.length, b.length); return m ? m - 2 * distance(s, b) : 0; };
+  for (let i = 1; i <= k; i++) for (let j = 0; j <= n; j++) for (let q = 0; q <= j; q++) if (best[i - 1][q] > -1e8){ const v = best[i - 1][q] + gain(W.slice(q, j).join(" "), P[i - 1]); if (v > best[i][j]){ best[i][j] = v; from[i][j] = q; } }
+  const out = []; for (let i = k, j = n; i; j = from[i][j], i--) out.unshift(W.slice(from[i][j], j).join(" "));
+  return {parts: out, score: best[k][n] / (P.join("").length || 1)};
+}
+// Coupe une ligne qui traverse des colonnes, au blanc le plus proche de chaque limite
+function cutLine(l, xs){
+  const cut = xs.filter(x => x > l.x + .5 * l.h && x < l.x + l.w - .5 * l.h); if (!cut.length) return [l];
+  if (l.k){ const r = splitLike(l.t, l.k.map(p => p[2])); return l.k.map(([x, w], i) => ({...l, x, w, t: r.parts[i], k: 0})).filter(p => p.t); }
+  const out = []; let a = 0, x0 = l.x; const T = l.t;
+  for (const x of [...cut, Infinity]){
+    let i = T.length; if (x < Infinity){ const g = Math.round((x - l.x) / l.w * T.length); let b = -1; for (let q = a + 1; q < T.length; q++) if (T[q] === " " && (b < 0 || Math.abs(q - g) < Math.abs(b - g))) b = q; if (b < 0 || Math.abs(b - g) > 6) continue; i = b; }
+    const x1 = x < Infinity ? x : l.x + l.w; if (T.slice(a, i).trim()) out.push({...l, x: x0, w: x1 - x0, t: T.slice(a, i).trim()}); a = i; x0 = x1;
+  }
+  return out;
+}
+// Trait effacé entre deux colonnes : si aucun texte n'enjambe la limite, les deux cases restent séparées
+function unmerge(z, ls){
+  if (!z.m) return z; const C = z.cols.length - 1, m = z.m.slice(), groups = new Map(); z.m.forEach((k, i) => groups.has(k) ? groups.get(k).push(i) : groups.set(k, [i]));
+  const col = l => z.cols.findLastIndex(x => x <= l.x + l.w / 2), row = l => z.rows.findLastIndex(y => y <= l.y + l.h / 2);
+  for (const [k, g] of groups){
+    if (new Set(g.map(i => i % C)).size < 2) continue; const mine = ls.filter(l => l.t.trim() && within(z, l) && z.m[row(l) * C + col(l)] === k);
+    if (new Set(mine.map(col)).size > 1 && !mine.some(l => z.cols.slice(1, -1).some(x => x > l.x + .3 * l.h && x < l.x + l.w - .3 * l.h))) for (const i of g) m[i] = Math.min(...g.filter(j => j % C === i % C));
+  }
+  return {...z, m};
+}
+const ruleXs = (z, l) => { const C = z.cols.length - 1, y = l.y + l.h / 2, r = z.rows.findLastIndex(v => v < y); return z.cols.slice(1, -1).filter((_, c) => !z.m || r < 0 || r >= z.rows.length - 1 || z.m[r * C + c] !== z.m[r * C + c + 1]); };
+const cellText = ls => tidy(visualRows(ls).map(r => r.a.map(l => l.t).join(" ")).join("\n")).replace(/\s*\n\s*/g, " ").replace(/\|/g, "/").trim();
+// Écrit un tableau en lignes Markdown à partir des morceaux de texte situés dans ses cases ; "" si ce n'en est pas un
+function tableText(z, ls){
+  let C = z.cols.length - 1, R = z.rows.length - 1; const cell = Array.from({length: R * C}, () => []), id = (r, c) => z.m ? z.m[r * C + c] : r * C + c;
+  for (const l of ls.flatMap(l => cutLine(l, ruleXs(z, l)))){ const [x, y] = mid(l), at = (v, p) => Math.min(v.length - 2, Math.max(0, v.findLastIndex(q => q <= p))); cell[id(at(z.rows, y), at(z.cols, x))].push(l); }
+  let T = [];
+  for (let r = 0; r < R; r++){
+    const ids = Array.from({length: C}, (_, c) => id(r, c)), own = ids.every((k, c) => k === r * C + c || ids[c - 1] === k) && !(z.m && r + 1 < R && ids.some((k, c) => id(r + 1, c) === k));
+    const rows = own && !z.al ? visualRows([...new Set(ids)].flatMap(k => cell[k])) : [], cols = [...new Set(ids)], n = k => visualRows(cell[k]).length, c0 = cols.find(k => cell[k].length);
+    // rangées non séparées par un trait : une étiquette par ligne dans la première colonne, et des valeurs en face
+    const prose = cols.filter(k => { const c = k % C, W = z.cols[c + ids.filter(q => q === k).length] - z.cols[c]; return n(k) > 1 && cell[k].filter(l => l.w > .72 * W).length >= .5 * cell[k].length; }).length;
+    if (rows.length > 1 && cols.length > 1 && n(c0) >= rows.length - (rows.length > 4 ? 1 : 0) && !prose && cols.some(k => k !== c0 && n(k) >= .6 * rows.length && cell[k].filter(l => /\d/.test(l.t)).length >= .5 * cell[k].length))
+      for (const v of rows) T.push(ids.map(k => ({k: k + ":" + v.m, t: cellText(v.a.filter(l => cell[k].includes(l)))})));
+    else T.push(ids.map(k => ({k, t: cellText(cell[k])})));
+  }
+  return gridLines(T);
+}
+// Rangées de cases {k: identité, partagée par les cases fusionnées, t: texte} → lignes Markdown, ou "" si ce n'est pas un tableau
+function gridLines(T){
+  let C = T[0].length; T = T.filter(r => r.some(c => c.t)); const keep = Array.from({length: C}, (_, c) => c).filter(c => T.some(r => r[c].t && (!c || r[c].k !== r[c - 1].k))); T = T.map(r => keep.map(c => r[c])); C = keep.length;
+  const full = r => new Set(r.map(c => c.k)).size === 1, title = []; while (T.length && full(T[0])) title.push(T.shift()[0].t);
+  if (C < 2 || T.length < 2 || T.flat().filter((c, i, a) => c.t && a.findIndex(q => q.k === c.k) === i).length < 4) return "";
+  let top = 1; while (top < Math.min(3, T.length - 1) && T[top - 1].some((c, i) => i && c.t && c.k === T[top - 1][i - 1].k)) top++;   // en-tête sur plusieurs rangées
+  const head = T[0].map((_, c) => [...new Set(T.slice(0, top).map(r => r[c].t).filter(Boolean))].join(", ")), line = r => `| ${r.join(" | ")} |`;
+  return [...title, line(head), `|${" --- |".repeat(C)}`, ...T.slice(top).map(r => full(r) ? line(r.map((c, i) => i ? "" : c.t)) : line(r.map(c => c.t)))].join("\n");
+}
+/* Pour l'IA seulement : les nombres isolés d'un graphique (axes, étiquettes) sont retirés, car elle les relie au hasard. */
+const blindFigs = t => t.replace(/^\[Schéma ou graphique, page (\d+), à regarder[^\n]*$/gm, (l, n) => {
+  const w = (l.split("Textes lisibles : ")[1] || "").replace(/\]$/, "").split(" ; ").filter(x => /\p{L}{3}/u.test(x)).join(" ; ");
+  return `[DESSIN NON LU, page ${n} : ses valeurs et ses liens te sont inconnus, réponds qu'il faut regarder ${/document Word/.test(l) ? "le dessin dans le document Word" : "l'image affichée sous la réponse"}.${w ? ` Mots visibles sur le dessin : ${w}` : ""}]`;
+});
+function figureText(z, ls, n){
+  if (z.d) return `${FIG}, page ${n}, décrit d'après l'image : ${z.d.replace(/\s+/g, " ")}]`;
+  const t = visualRows(ls).flatMap(r => r.a.map(l => l.t.replace(/\s+/g, " ").trim())).filter(t => /[\p{L}\d]{2}|\d/u.test(t)).join(" ; ");
+  return `${FIG}, page ${n}, à regarder sur l'image.${t ? ` Textes lisibles : ${t.length > 700 ? t.slice(0, 700) + "…" : t}` : ""}]`;
+}
+function itemsText(items, marks){   // marks : où commence chaque morceau dans le texte, pour retrouver sa place
   let s = "", lastY = null, lastH = 0;
-  const items = tc.items.filter(it => "str" in it), size = it => it?.transform ? Math.hypot(it.transform[2], it.transform[3]) : 0;
+  const size = it => it?.transform ? Math.hypot(it.transform[2], it.transform[3]) : 0;
   // numéro de renvoi : un ou deux chiffres plus petits et un peu plus hauts que le texte voisin
   const raised = (it, y, h) => h && size(it) < .8 * h && it.transform[5] - y > .12 * h && it.transform[5] - y < .8 * h;
   for (const [i, it] of items.entries()){
@@ -351,11 +554,73 @@ async function pageText(page){
     // « er » de 1er, « e » de 2e, « o » de n° : lettres surélevées, sur la même ligne
     if (/^(?:er|ers|re|ère|e|ème|nde?|o|os)$/i.test(num) && lastY !== null && raised(it, lastY, lastH) && /[\dIVXn]$/.test(s)){ s += /^o$/i.test(num) ? "°" : it.str; continue; }
     if (num && lastY !== null && y !== null && Math.abs(y - lastY) > 2 && !s.endsWith("\n")) s += "\n";
-    s += it.str; if (it.hasEOL) s += "\n";
+    marks?.push([s.length, it]); s += it.str; if (it.hasEOL) s += "\n";
     if (it.str.trim()){ lastY = y; lastH = size(it); } else if (lastY === null) lastY = y;
   }
   return s;
 }
+const pxScale = (page, dpi = 300) => { const v = page.getViewport({scale:1}); return Math.min(dpi / 72, Math.sqrt(9.5e6 / (v.width * v.height))); };
+// Place d'un point de la page une fois l'image tournée de deg degrés autour de son centre
+function turned(x, y, w, h, deg){
+  if (!deg) return [x, y]; const r = deg * Math.PI / 180, c = Math.cos(r), s = Math.sin(r), W = w * Math.abs(c) + h * Math.abs(s), H = w * Math.abs(s) + h * Math.abs(c);
+  return [c * (x - w / 2) - s * (y - h / 2) + W / 2, s * (x - w / 2) + c * (y - h / 2) + H / 2];
+}
+// Tableaux et dessins d'une page de PDF, d'après ses traits, ses images et l'alignement de son texte
+async function pdfZones(page, boxes, vp){
+  const OPS = pdfjs.OPS, ops = await page.getOperatorList(), W = vp.width, H = vp.height, pics = [], stack = []; let paths = 0, m = vp.transform, area = 0;
+  ops.fnArray.forEach((fn, i) => {
+    const a = ops.argsArray[i];
+    if (fn === OPS.save) stack.push(m); else if (fn === OPS.restore) m = stack.pop() || vp.transform;
+    else if (fn === OPS.transform) m = pdfjs.Util.transform(m, a);
+    else if (fn === OPS.paintFormXObjectBegin){ stack.push(m); if (a?.[0]) m = pdfjs.Util.transform(m, a[0]); } else if (fn === OPS.paintFormXObjectEnd) m = stack.pop() || vp.transform;
+    else if (fn === OPS.constructPath) paths += a[0].length;
+    else if (fn === OPS.paintImageXObject || fn === OPS.paintInlineImageXObject){
+      const X = [m[4], m[4] + m[0], m[4] + m[2], m[4] + m[0] + m[2]], Y = [m[5], m[5] + m[1], m[5] + m[3], m[5] + m[1] + m[3]], x = Math.max(0, Math.min(...X)), y = Math.max(0, Math.min(...Y)), w = Math.min(W, Math.max(...X)) - x, h = Math.min(H, Math.max(...Y)) - y;
+      if (w > 0 && h > 0){ area += w * h; pics.push({k: "f", x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h)}); }
+    }
+  });
+  const scan = area > .6 * W * H; if (scan && !boxes(0).length) return [];   // scan sans texte : ses tableaux sont repérés à la lecture
+  let zones = [], deg = 0;
+  if (paths > 5 || scan){
+    const cv = await renderPage(page, 150), k = pxScale(page) / pxScale(page, 150); let im = toGray(cv); free(cv); if (!scan) im.th = 232;   // image nette : les traits gris clair comptent
+    if (scan){ im = flatten(im); if (im.blank) return []; deg = skewAngle(im); if (deg){ const c = toCanvas(im, deg); im = toGray(c); free(c); } }
+    const S = v => Math.round(v * k); zones = findZones(im).map(z => ({...z, x: S(z.x), y: S(z.y), w: S(z.w), h: S(z.h), ...(z.cols && {cols: z.cols.map(S), rows: z.rows.map(S)}), ...(deg && {geo: [deg]})}));
+  }
+  // images collées dans la page : graphiques, plans ; ni logo d'en-tête, ni page scannée
+  if (!scan) for (const z of pics) if (z.w > .2 * W && z.h > .07 * H && z.w * z.h < .7 * W * H && !(z.y + z.h < .16 * H) && !(z.y > .9 * H) && !zones.some(o => within(o, z))) zones.push(z);
+  const all = boxes(deg); zones = zones.flatMap(z => asTable(z, all, 0));
+  const free1 = all.filter(b => !zones.some(z => within(z, b)));
+  return [...zones, ...alignedZones(free1).map(z => ({...z, ...(deg && {geo: [deg]})}))].sort((a, b) => a.y - b.y);
+}
+async function pageRead(page, known){   // {t: texte, z: tableaux et dessins}
+  const tc = await page.getTextContent(), items = tc.items.filter(it => "str" in it), vp = page.getViewport({scale: pxScale(page)});
+  const box = (it, deg = 0) => { const m = pdfjs.Util.transform(vp.transform, it.transform), h = Math.hypot(m[2], m[3]), w = it.width * vp.scale, [x, y] = turned(m[4], m[5], vp.width, vp.height, deg); return {x, y: y - .8 * h, w, h, t: it.str, it, up: Math.abs(m[1]) < .3 * Math.abs(m[0])}; };
+  const boxes = deg => items.filter(it => it.str.trim() && it.transform).map(it => box(it, deg)).filter(b => b.up), n = page.pageNumber;
+  let zones = known; if (!zones) try{ zones = await pdfZones(page, boxes, vp); }catch(e){ console.warn("tableaux, page " + n, e); zones = []; }
+  if (!zones.length) return {t: itemsText(items), z: []};
+  if (!known) zones = zones.map(q => q.k === "f" ? growFigure(q, boxes(q.geo?.[0] || 0)) : unmerge(q, boxes(q.geo?.[0] || 0)));
+  const own = new Map(), z = []; let left = new Set(items);
+  for (const q of zones){
+    const deg = q.geo?.[0] || 0, mine = [...left].filter(it => it.str && it.transform).map(it => box(it, deg)).filter(b => within(q, b) && (b.up || q.k === "f")); let t;
+    if (q.k === "t"){   // chaque case est lue comme une petite page
+      const cells = new Map(), at = (v, p) => v.findLastIndex(x => x <= p);
+      for (const b of mine) for (const c of b.t.trim() ? cutLine(b, ruleXs(q, b)) : [b]){ const [x, y] = mid(c), r = at(q.rows, y), k = at(q.cols, x), key = q.m ? q.m[r * (q.cols.length - 1) + k] : r + ":" + k; if (!cells.has(key)) cells.set(key, []); cells.get(key).push({...c, it: c.t === b.t ? b.it : {...b.it, str: c.t, hasEOL: false}}); }
+      t = tableText(q, [...cells.values()].flatMap(cs => { const marks = [], by = new Map(cs.map(c => [c.it, c])), s = itemsText(cs.map(c => c.it), marks); let p = 0;
+        return s.split("\n").map(l => { const a = p, bs = marks.filter(m => m[0] >= a && m[0] <= a + l.length && m[1].str.trim()).map(m => by.get(m[1])); p += l.length + 1; if (!l.trim() || !bs.length) return null; const x = Math.min(...bs.map(b => b.x)), y = Math.min(...bs.map(b => b.y)); return {x, y, w: Math.max(...bs.map(b => b.x + b.w)) - x, h: Math.max(...bs.map(b => b.y + b.h)) - y, t: l.trim()}; }).filter(Boolean); }));
+    } else t = figureText(q, mine.filter(b => b.t.trim()).map(b => ({...b, t: b.t.trim()})), n);
+    if (!t) continue;
+    const zone = {...q, p: n, ...(q.k === "t" && {hd: flat(t.split("\n").find(isRow)).slice(0, 80)})}, first = mine.find(b => b.t.trim()); z.push(zone);
+    // un dessin sans texte prend place avant la première ligne imprimée plus bas
+    const spot = first?.it || items.find(it => left.has(it) && it.str.trim() && it.transform && box(it, deg).y > q.y + q.h / 2);
+    own.set(zone, {t, spot}); for (const b of mine) left.delete(b.it);
+  }
+  const out = []; let part = []; const flush = () => { const s = itemsText(part); if (s.trim()) out.push(s.replace(/\n+$/, "")); part = []; };
+  for (const it of items){ for (const [q, o] of own) if (o.spot === it){ flush(); out.push(o.t); o.done = 1; } if (left.has(it)) part.push(it); }
+  flush(); for (const o of own.values()) if (!o.done) out.push(o.t);
+  return {t: out.join("\n"), z};
+}
+const layOf = (d, n) => d?.layv === ZV ? d.lay?.[n] || [] : undefined;   // tableaux déjà repérés d'un PDF
+const pageText = async (page, known) => (await pageRead(page, known)).t;
 // Nombre de mots français courants, et nombre total de mots : distingue un vrai texte d'un charabia
 function wordStats(s){
   const w = (norm(s).match(/[a-z]+/g) || []).filter(x => x.length > 1);
@@ -380,12 +645,12 @@ async function needsReading(page, text){
   if (n < 250 || (words >= 40 && ratio < .12)) return odd > .05 || await imagePixels(page) > 400000;
   return false;
 }
-async function pdfPages(buf){   // [numéro, texte, à lire par OCR]
+async function pdfPages(buf, d){   // [numéro, texte, à lire par OCR, tableaux et dessins] ; d : accord dont les tableaux sont déjà repérés
   const {task, pdf} = await openPdf(buf), pages = [];
   try{
     for (let i = 1; i <= pdf.numPages; i++){
-      const page = await pdf.getPage(i), s = await pageText(page);
-      pages.push([i, s, await needsReading(page, s)]); page.cleanup();
+      const page = await pdf.getPage(i), {t, z} = await pageRead(page, d?.ocr?.[i] && !d.ocr[i].kept ? [] : layOf(d, i));
+      pages.push([i, t, await needsReading(page, t), z]); page.cleanup(); if (i % 5 === 0) await new Promise(r => setTimeout(r));
     }
   } finally { await task.destroy(); }
   return pages;
@@ -412,28 +677,56 @@ async function unzipEntry(buf, name){
   }
   throw new Error("contenu Word introuvable");
 }
+// Graphiques d'un document Word : leurs valeurs sont dans le fichier, elles deviennent un tableau
+async function docxCharts(buf, xml){
+  const ids = [...xml.matchAll(/<c:chart\b[^>]*r:id="([^"]+)"/g)].map(m => m[1]), out = new Map(); if (!ids.length) return out;
+  const text = async f => new TextDecoder().decode(await unzipEntry(buf, f)), rels = await text("word/_rels/document.xml.rels");
+  for (const id of ids) try{
+    const to = rels.match(new RegExp(`<Relationship\\b[^>]*Id="${id}"[^>]*>`))?.[0].match(/Target="([^"]+)"/)?.[1], x = new DOMParser().parseFromString(await text("word/" + to.replace(/^\/word\//, "")), "application/xml"), all = (n, t) => [...n.getElementsByTagName(t)];
+    const pts = (s, t) => { const o = []; for (const p of all(s, t).flatMap(n => all(n, "c:pt"))) o[+p.getAttribute("idx")] = p.textContent.trim(); return o; }, ser = all(x, "c:ser").map(s => ({n: all(s, "c:tx")[0]?.getElementsByTagName("c:v")[0]?.textContent || "Valeur", c: pts(s, "c:cat"), v: pts(s, "c:val")})).filter(s => s.v.length); if (!ser.length) continue;
+    const title = all(x, "c:title").map(t => all(t, "a:t").map(v => v.textContent).join("")).filter(Boolean), cat = ser[0].c, N = Math.max(...ser.map(s => s.v.length)), c = t => String(t ?? "").replace(/\s+/g, " ").replace(/\|/g, "/");
+    out.set(id, [title.length ? "Graphique : " + c(title.join(", ")) : "Graphique :", `| ${["", ...ser.map(s => s.n)].map(c).join(" | ")} |`, `|${" --- |".repeat(ser.length + 1)}`, ...Array.from({length: N}, (_, i) => `| ${[cat[i] ?? i + 1, ...ser.map(s => s.v[i])].map(c).join(" | ")} |`)]);
+  }catch(e){ console.warn("graphique Word", e); }
+  return out;
+}
 async function docxPages(buf){
   const xml = new TextDecoder().decode(await unzipEntry(buf, "word/document.xml"));
   const doc = new DOMParser().parseFromString(xml, "application/xml");
-  const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-  const pages = {}; let page = 1;
-  const push = t => (pages[page] ||= []).push(t);
-  for (const p of doc.getElementsByTagNameNS(W, "p")){
-    let parts = "";
+  const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main", charts = await docxCharts(buf, xml).catch(() => new Map());
+  const pages = {}; let page = 1, out = null, drawn = false;   // out : contenu de la case en cours
+  const push = t => out ? out.push(t) : (pages[page] ||= []).push(t), kids = (n, ...names) => [...n.childNodes].filter(c => c.nodeType === 1 && names.includes(c.localName));
+  const deep = (n, name) => n.getElementsByTagNameNS(W, name).length;
+  function paragraph(p){
+    let parts = "", pic = false;
     const walk = n => {
       for (const c of n.childNodes){
         if (c.nodeType !== 1) continue;
         const ln = c.localName;
         if (ln === "t") parts += c.textContent;
         else if (ln === "tab") parts += " ";
-        else if (ln === "br" && c.getAttributeNS(W, "type") === "page"){ push(parts); parts = ""; page++; }
+        else if (ln === "br" && c.getAttributeNS(W, "type") === "page"){ push(parts); parts = ""; if (!out) page++; }
         else if (ln === "br") parts += "\n";
-        else if (ln === "lastRenderedPageBreak" && (parts || pages[page])){ push(parts); parts = ""; page++; }
+        else if (ln === "lastRenderedPageBreak" && !out && (parts || pages[page])){ push(parts); parts = ""; page++; }
+        else if (ln === "AlternateContent"){ const k = kids(c, "Choice")[0] || c; walk(k); }   // le même dessin y figure deux fois
+        else if (ln === "drawing" || ln === "pict" || ln === "object"){ const e = c.getElementsByTagName("wp:extent")[0]; if (!e || (+e.getAttribute("cx") > 1.6e6 && +e.getAttribute("cy") > 7e5)) pic = true; const ch = c.getElementsByTagName("c:chart")[0], data = ch && charts.get(ch.getAttribute("r:id")); if (data && !out){ push(parts); parts = ""; data.forEach(push); pic = false; continue; }
+          const box = [...c.getElementsByTagNameNS(W, "txbxContent")]; if (box.length && !pic) box.forEach(b => [...b.getElementsByTagNameNS(W, "t")].forEach(t => parts += t.textContent + " ")); else if (pic) drawn = [...c.getElementsByTagNameNS(W, "t")].map(t => t.textContent.trim()).filter(Boolean).join(" ; "); }
         else if (ln !== "p") walk(c);
       }
     };
-    walk(p); push(parts);
+    walk(p); push(parts); if (pic && !out) push(`${FIG}, page ${page}, à regarder dans le document Word.${drawn ? ` Textes lisibles : ${drawn.slice(0, 700)}` : ""}]`);
   }
+  function table(t){
+    const rows = kids(t, "tr").map(tr => { const r = []; for (const tc of kids(tr, "tc", "sdt").flatMap(c => c.localName === "sdt" ? kids(c, "sdtContent").flatMap(x => kids(x, "tc")) : [c])){
+      const pr = kids(tc, "tcPr")[0], val = (n, d) => { const e = pr && kids(pr, n)[0]; return e ? e.getAttributeNS(W, "val") || d : null; }, was = out; out = []; blocks(tc); const v = val("vMerge", "continue"), c = {t: out.join("\n").replace(/\s*\n\s*/g, " ").replace(/\|/g, "/").trim(), up: v === "continue", k: {}}; out = was;
+      for (let i = +(val("gridSpan", 1) || 1); i > 0; i--) r.push(c); } return r; });
+    const C = Math.max(0, ...rows.map(r => r.length)); if (!C) return;
+    rows.forEach((r, i) => r.forEach((c, k) => { if (c.up && i && rows[i - 1][k]) r[k] = rows[i - 1][k]; }));   // case fusionnée avec celle du dessus
+    // un tableau d'une seule rangée ou colonne ne sert qu'à la mise en page ; un tableau dans une case est écrit à plat
+    if (C < 2 || rows.length < 2 || out){ for (const c of new Set(rows.flat())) if (c.t) push(c.t); return; }
+    const lines = gridLines(rows.map(r => Array.from({length: C}, (_, k) => r[k] ? {k: r[k].k, t: r[k].t} : {k: {}, t: ""}))); for (const l of (lines || rows.map(r => [...new Set(r)].map(c => c.t).filter(Boolean).join(" ")).join("\n")).split("\n")) push(l);
+  }
+  function blocks(n){ for (const c of n.childNodes) if (c.nodeType === 1){ if (c.localName === "p") paragraph(c); else if (c.localName === "tbl") table(c); else if (/^(?:body|sdt|sdtContent|ins|smartTag|customXml)$/.test(c.localName)) blocks(c); } }
+  blocks(doc.documentElement);
   return Object.keys(pages).map(Number).sort((a, b) => a - b).map(n => [n, pages[n].join("\n")]);
 }
 function txtPages(buf){
@@ -468,6 +761,8 @@ function buildChunks(pages){
   for (const [page, text] of pages){
     for (const raw of text.split(/\r?\n/)){
       const s = raw.replace(/\s+/g, " ").trim(); if (!s) continue;
+      if (isRule(s) && isRow(cur.lines.at(-2)?.[0] || "")){   // tableau qui continue sur la page suivante avec le même en-tête
+        const L = cur.lines, k = L.slice(0, -1).findLastIndex(l => isRule(l[0])); if (k > 0 && L[k - 1][0] === L.at(-1)[0] && L.slice(k).every(l => isRow(l[0]))){ L.pop(); continue; } }
       if (s.length < 160 && HEAD_RE.test(s) && !TOC_RE.test(s)){
         if (cur.lines.length) sections.push(cur);
         let label;
@@ -486,12 +781,16 @@ function buildChunks(pages){
     for (const item of sec.lines){
       buf.push(item); size += item[0].length + 1;
       if (size >= TARGET){
-        out.push(buf); const keep = []; let k = 0;
-        for (let i = buf.length - 1; i >= 0 && k + buf[i][0].length <= OVERLAP; i--){ keep.unshift(buf[i]); k += buf[i][0].length + 1; }
-        buf = keep; size = k;
+        out.push(buf); const keep = []; let k = 0, i = buf.length - 1;
+        for (; i >= 0 && k + buf[i][0].length <= OVERLAP; i--){ keep.unshift(buf[i]); k += buf[i][0].length + 1; }
+        // tableau coupé en deux : son en-tête est répété en tête du passage suivant
+        const row = keep.length ? isRow(keep[0][0]) && i + 1 : isRow(item[0]) && buf.length, head = row === false ? -1 : buf.findLastIndex((l, q) => q <= row && isRule(l[0]));
+        if (row !== false && head > 0 && row > head && buf.slice(head, row).every(l => isRow(l[0]))) keep.unshift(...buf.slice(head - 1, head + 1).map(l => [l[0], keep[0]?.[1] ?? item[1]]));
+        if (keep.length === 2 && isRule(keep[1][0]) && !isRow(sec.lines[sec.lines.indexOf(item) + 1]?.[0] || "")) keep.length = 0;
+        buf = keep; size = keep.reduce((a, l) => a + l[0].length + 1, 0);
       }
     }
-    if (buf.length && (!out.length || size > OVERLAP)) out.push(buf);
+    if (buf.length && (!out.length || size > OVERLAP || (isRow(buf.at(-1)[0]) && !out.at(-1).includes(buf.at(-1))))) out.push(buf);
     return out.map(c => ({article: label, page: c[0][1], text: c.map(l => l[0]).join("\n")}));
   };
   const res = []; let pending = null;
@@ -555,6 +854,7 @@ function search(queries, limit = 15, perDoc = 4){
   return out;
 }
 function snippet(text, stems, width = 320){
+  text = text.replace(/^\|(?: --- \|)+\n?/gm, "").replace(/^\| | \|$/gm, "").replace(/ \|(?= )/g, " ·");   // tableau : cases séparées par un point
   const words = [...text.matchAll(/[\p{L}\p{N}]+/gu)];
   const hits = words.filter(m => { const w = norm(m[0]); return w.length > 1 && stems.some(s => s.length > 2 && stem(w).startsWith(s)); })
                     .map(m => [m.index, m.index + m[0].length]);
@@ -581,9 +881,8 @@ const byDoc = () => { if (docCache) return docCache; const m = docCache = new Ma
 function joinChunks(chunks){
   const out = []; let label = null;
   for (const c of chunks){
-    const ls = c.text.split("\n"); let k = 0;
-    if (c.article === label) for (let n = Math.min(ls.length, out.length, 40); n > 0 && !k; n--)
-      if (ls.slice(0, n).every((l, i) => out[out.length - n + i][0] === l)) k = n;
+    let ls = c.text.split("\n"), k = 0; const same = () => { for (let n = Math.min(ls.length, out.length, 40); n > 0 && !k; n--) if (ls.slice(0, n).every((l, i) => out[out.length - n + i][0] === l)) k = n; };
+    if (c.article === label){ if (isRule(ls[1] || "") && isRow(out.at(-1)?.[0] || "") && out.slice(-80).some(l => l[0] === ls[0])) ls = ls.slice(2); same(); }   // en-tête répété d'un tableau coupé
     ls.slice(k).forEach(l => out.push([l, c.page])); label = c.article;
   }
   return out;
@@ -812,13 +1111,15 @@ function nearDocs(){
   return m;
 }
 // (Ré)enregistre le texte d'un accord : passages, date, pages restant à lire
-const TEXT = 3;   // version de l'extraction du texte des PDF (2 : numéros de renvoi, 3 : « 1er »)
+const TEXT = 4;   // version de l'extraction du texte (2 : numéros de renvoi, 3 : « 1er », 4 : tableaux et dessins)
 async function saveText(doc, rawPages){
   const ocr = doc.ocr || {};
-  const pages = rawPages.map(([n, s]) => [n, (ocr[n]?.t ?? s).split("\n").map(noteMarks).map(ordinals).join("\n")]);
+  const pages = rawPages.map(([n, s]) => [n, ((ocr[n]?.kept ? s : ocr[n]?.t) ?? s).split("\n").map(noteMarks).map(ordinals).join("\n")]);
   const upd = {...doc, date: doc.dateFixed ? doc.date : detectDate(doc.name, pages), pages: pages.length, warning: "",
     tv: TEXT, sig: signature(pages.map(p => p[1]).join("\n")), nchars: pages.reduce((a, p) => a + p[1].trim().length, 0),
     toRead: rawPages.filter(([n, , bad]) => bad && !ocr[n]).map(p => p[0])};
+  if (doc.type === "pdf"){ const old = doc.lay || {}; upd.layv = ZV; upd.lay = {};   // une description importée suit son dessin
+    for (const [n, , , z] of rawPages) if (z?.length) upd.lay[n] = z.map(q => { const o = q.d ? null : old[n]?.find(o => o.d && within(q, o)); return o ? {...q, d: o.d} : q; }); }
   const chunks = buildChunks(pages).map((c, seq) => ({...c, doc_id: doc.id, seq}));
   const t = tx(["docs", "chunks"], "readwrite"), cs = t.objectStore("chunks");
   (await reqP(cs.index("doc").getAllKeys(doc.id))).forEach(k => cs.delete(k));
@@ -886,7 +1187,7 @@ function readerWorker(){
     return out;
   }
   async function findLines(im){
-    const k = 1280 / Math.min(im.w, im.h) , W = Math.max(32, Math.round(im.w * k / 32) * 32), H = Math.max(32, Math.round(im.h * k / 32) * 32);
+    const k = im.k || 1280 / Math.min(im.w, im.h), W = Math.max(32, Math.round(im.w * k / 32) * 32), H = Math.max(32, Math.round(im.h * k / 32) * 32);
     const out = await det.run({[det.inputNames[0]]: T(sample(im, 0, 0, im.w, im.h, W, H), W, H)}), p = out[det.outputNames[0]].data;
     const seen = new Uint8Array(W * H), stack = new Int32Array(W * H), boxes = [];
     for (let s = 0; s < p.length; s++){
@@ -966,7 +1267,19 @@ function readerWorker(){
     for (const r of rows(ls)){ if (r.some(l => l.x < mid - .04 * width && l.x + l.w > mid + .04 * width)){ flush(); out.push(r); } else part.push(...r); }
     flush(); return out;
   }
+  // Dans un tableau, chaque case est lue à part, sans les traits qui l'entourent (un trait se lirait « 1 » ou « l »)
+  function splitBoxes(boxes, v){
+    if (!v?.length) return boxes;
+    return boxes.flatMap(b => { const y = b.y + b.h / 2, xs = v.filter(c => y > c.y0 && y < c.y1 && c.x > b.x - 8 && c.x < b.x + b.w + 8).map(c => c.x).sort((p, q) => p - q); if (!xs.length) return [b];
+      const e = [b.x, ...xs, b.x + b.w], out = []; for (let i = 0; i + 1 < e.length; i++){ const x = e[i] + (i ? 6 : 0), w = e[i + 1] - (i + 2 < e.length ? 6 : 0) - x; if (w > .45 * b.h) out.push({...b, x, w}); } return out; });
+  }
   async function read(im){
+    if (im.zones){   // zones choisies d'une page déjà lue
+      const found = []; for (const z of im.zones){ const x = Math.max(0, z.x | 0), y = Math.max(0, z.y | 0), w = Math.min(im.w - x, z.w | 0), h = Math.min(im.h - y, z.h | 0), g = new Uint8ClampedArray(w * h); for (let j = 0; j < h; j++) g.set(im.g.subarray((j + y) * im.w + x, (j + y) * im.w + x + w), j * w);
+        for (const b of await findLines({w, h, g, k: 1280 / Math.min(im.w, im.h)})) found.push({...b, x: b.x + x, y: b.y + y}); }
+      const lines = []; for (const b of splitBoxes(found, im.v)){ if (b.h > 2 * b.w && b.h > 60) continue; const r = await readLine(im, b); if (r.t && r.c >= 50) lines.push({...b, ...r}); }
+      return {lines: lines.length ? order(lines, im.w).flatMap((r, i) => r.map(l => ({...l, r: i}))) : []};
+    }
     if (im.boxes){ const lines = []; for (const b of im.boxes) lines.push(await readLine(im, b)); return {lines}; }
     let boxes = await findLines(im), flipped = false;
     if (!boxes.length) return {lines: []};
@@ -975,10 +1288,10 @@ function readerWorker(){
     const up = await avg(im, long);
     if (up < 90){
       const flip = b => ({...b, x: im.w - b.x - b.w, y: im.h - b.y - b.h}), t = turn(im);
-      if (await avg(t, long.map(flip)) > up + 5){ im = t; boxes = boxes.map(flip); flipped = true; }
+      if (await avg(t, long.map(flip)) > up + 5){ im = {...t, v: im.v?.map(c => ({x: im.w - c.x, y0: im.h - c.y1, y1: im.h - c.y0}))}; boxes = boxes.map(flip); flipped = true; }
     }
     const lines = [];
-    for (const b of boxes){ if (b.h > 2 * b.w && b.h > 60) continue; const r = await readLine(im, b); if (r.t && r.c >= 25) lines.push({...b, ...r}); }   // sous 50 % : gardée pour correction, pas dans le texte
+    for (const b of splitBoxes(boxes, im.v)){ if (b.h > 2 * b.w && b.h > 60) continue; const r = await readLine(im, b); if (r.t && r.c >= 25) lines.push({...b, ...r}); }   // sous 50 % : gardée pour correction, pas dans le texte
     return {flipped, lines: lines.length ? order(lines, im.w).flatMap((r, i) => r.map(l => ({...l, r: i}))) : []};
   }
   onmessage = async ({data: m}) => {
@@ -1078,9 +1391,7 @@ function toCanvas({w, h, g}, deg = 0){
 const free = cv => { cv.width = cv.height = 0; };   // Safari libère tard la mémoire des canvas
 
 async function renderPage(page, dpi = 300){
-  const base = page.getViewport({scale:1});
-  const scale = Math.min(dpi / 72, Math.sqrt(9.5e6 / (base.width * base.height)));   // A4 à 300 points par pouce
-  const vp = page.getViewport({scale}), cv = document.createElement("canvas");
+  const vp = page.getViewport({scale: pxScale(page, dpi)}), cv = document.createElement("canvas");
   cv.width = Math.round(vp.width); cv.height = Math.round(vp.height);
   const x = cv.getContext("2d", {willReadFrequently:true}); x.fillStyle = "#fff"; x.fillRect(0, 0, cv.width, cv.height);
   await page.render({canvasContext: x, viewport: vp}).promise;
@@ -1149,13 +1460,27 @@ async function findRotation(worker, im){
   }
   return best;
 }
+// Traits verticaux d'un tableau, rangée par rangée, pour lire chaque case séparément
+const cellCuts = zs => zs.filter(z => z.k === "t" && !z.al).flatMap(z => { const C = z.cols.length - 1, out = []; for (let r = 0; r + 1 < z.rows.length; r++) for (let c = 0; c <= C; c++) if (!z.m || !c || c === C || z.m[r * C + c - 1] !== z.m[r * C + c]) out.push({x: z.cols[c], y0: z.rows[r], y1: z.rows[r + 1]}); return out; });
+// Tableaux et dessins d'une page lue ; un tableau sans contenu utile est écarté
+// Une heure impossible (98.30) dans un tableau d'heures : le chiffre est mal lu, la ligne est soumise à vérification
+function flagHours(ls){
+  const H = ls.map(l => [l, l.t.match(/^\W*(\d{2}) ?[.:hH] ?(\d{2})(?!\d)/)]).filter(x => x[1]), odd = H.filter(([, m]) => +m[1] > 24 || +m[2] > 59);
+  if (H.length > 3 && odd.length <= .25 * H.length) for (const [l] of odd) if (!l.s || (l.s === 3 && !l.e)){ delete l.s; l.m = Math.min(l.m, 40); }
+}
+function pageZones(im, ls, n, zs = findZones(im)){
+  const good = ls.filter(inText); zs = zs.flatMap(z => asTable(z, good, .2)).map(z => z.k === "t" ? unmerge(z, good) : z);
+  const all = [...zs, ...alignedZones(ls.filter(l => inText(l) && !zs.some(z => within(z, l))), .2)];
+  for (const z of all) if (z.k === "t") flagHours(ls.filter(l => within(z, l)));
+  return all.map(z => { if (z.k !== "t") return {...growFigure(z, ls), p: n}; const t = tableText(z, ls.filter(l => inText(l) && within(z, l))); return t && {...z, p: n, hd: flat(t.split("\n").find(isRow)).slice(0, 80)}; }).filter(Boolean).sort((a, b) => a.y - b.y);
+}
 async function readPage(reader, page){
   const cv = await renderPage(page); let im = flatten(toGray(cv)); free(cv);
   if (im.blank) return {t:"", c:100, blank:true};
   const geo = []; let skew = 0;   // rotations appliquées, pour retrouver les lignes sur la page
   const straight = m => { skew = skewAngle(m); const c = toCanvas(m, skew), g = toGray(c); free(c); return g; };
   const result = (l, turns) => ({t: composeText(l), c: pageConf(l), l: l.map(x => ({...x, x: Math.round(x.x), y: Math.round(x.y), w: Math.round(x.w), h: Math.round(x.h), c: Math.round(x.c), m: Math.round(x.m)})), geo: turns.filter(Boolean)});
-  const pass = async m => { const r = await reader.read(m); return r.sideways ? r : {...result(r.lines, [...geo, skew, r.flipped && 180]), img: r.flipped ? {w: m.w, h: m.h, g: m.g.slice().reverse()} : m}; };
+  const pass = async m => { m.v = cellCuts(findZones(m)); const r = await reader.read(m); return r.sideways ? r : {...result(r.lines, [...geo, skew, r.flipped && 180]), img: r.flipped ? {w: m.w, h: m.h, g: m.g.slice().reverse()} : m}; };
   const words = r => wordStats(r.t).common;   // un texte bien lu contient plus de mots français courants
   let page1 = straight(im), best = await pass(page1);
   if (best.sideways){ const c = toCanvas(im, 90); im = toGray(c); free(c); geo.push(90); page1 = straight(im); best = await pass(page1); }
@@ -1168,7 +1493,10 @@ async function readPage(reader, page){
   }
   const {img, ...page2} = best; best = page2;
   await verifyLines(best, img);
-  if (best.l){ best.t = composeText(best.l); best.c = pageConf(best.l); }
+  if (best.l){
+    let at = img; if (!at){ const c = toCanvas(im, best.geo.at(-1) === geo.at(-1) ? 0 : best.geo.at(-1) || 0); at = toGray(c); free(c); }
+    best.z = pageZones(at, best.l, page.pageNumber); best.t = composeText(best.l, best.z); best.c = pageConf(best.l); if (!best.z.length) delete best.z;
+  }
   if (!worthKeeping(best.l || [])) delete best.l;   // rien à vérifier : le texte suffit
   return best;
 }
@@ -1177,22 +1505,30 @@ async function readPage(reader, page){
    l = {t: texte, c: fiabilité, m: fiabilité du caractère le plus faible, a/z: mot le plus faible, x, y, w, h, r: rangée, s: 1 corrigée ou validée, 2 à ignorer, 4 illisible, mise de côté, 5 paraphe ou signature, hors du texte, ns: 1 phrase sans sens, e: 1 réponse importée, définitive}
    geo = rotations à appliquer à la page pour retrouver ces positions. */
 const isDoubtful = l => !l.s && (l.c < 90 || l.m < 70);
-const composeText = ls => {
-  const rows = new Map();
-  for (const l of ls) if (l.s === 1 || l.s === 3 || ((!l.s || l.s === 4) && l.c >= 50)) rows.set(l.r, [...(rows.get(l.r) || []), l.t]);
-  return tidy([...rows].sort((a, b) => a[0] - b[0]).map(r => r[1].join(" ")).join("\n"));
+const inText = l => l.s === 1 || l.s === 3 || ((!l.s || l.s === 4) && l.c >= 50);
+// zs : tableaux et dessins de la page. Leurs lignes sont remises en rangées et en colonnes, à leur place dans le texte
+const composeText = (ls, zs) => {
+  const rows = new Map(), put = (r, t) => rows.set(r, [...(rows.get(r) || []), t]), used = new Set();
+  for (const z of zs || []){
+    const mine = ls.filter(l => !used.has(l) && within(z, l)), ok = mine.filter(inText), t = z.k === "t" ? tableText(z, ok) : figureText(z, ok, z.p); if (!t) continue;
+    mine.forEach(l => used.add(l)); const after = mine.length ? mine : ls.filter(l => l.y > z.y + z.h / 2); put((after.length ? Math.min(...after.map(l => l.r)) : 1e6) - .5, t);
+  }
+  for (const l of ls) if (inText(l) && !used.has(l)) put(l.r, l.t);
+  return tidy([...rows].sort((a, b) => a[0] - b[0]).map(r => r[1].join(r[0] % 1 ? "\n" : " ")).join("\n"));
 };
 const pageConf = ls => { const k = ls.filter(l => l.t && l.s !== 2 && l.s !== 5 && ((l.s && l.s !== 4) || l.c >= 50)), n = k.reduce((a, l) => a + l.t.length, 0); return Math.round(k.reduce((a, l) => a + (l.s === 1 ? 100 : l.c) * l.t.length, 0) / (n || 1)); };
 const doubts = d => Object.entries(d.ocr || {}).map(([n, o]) => [+n, (o.l || []).filter(isDoubtful).length]).filter(x => x[1]);
 const autoFixed = d => Object.entries(d.ocr || {}).map(([n, o]) => [+n, (o.l || []).filter(l => l.s === 3 && l.o).length]).filter(x => x[1]);
 const setAside = d => Object.entries(d.ocr || {}).map(([n, o]) => [+n, (o.l || []).filter(l => l.s >= 4).length]).filter(x => x[1]);
-const worthKeeping = ls => ls.some(l => isDoubtful(l) || l.s >= 4 || (l.s === 3 && l.o) || l.ns || l.e);   // lignes encore utiles à l'écran de correction
+const worthKeeping = ls => ls.some(l => isDoubtful(l) || l.s >= 4 || (l.s === 3 && l.o) || l.ns || l.e || l.t.includes("[?]"));   // lignes encore utiles à l'écran de correction
 const sum = a => a.reduce((t, x) => t + x[1], 0);
 const doubtCount = d => doubts(d).reduce((a, x) => a + x[1], 0);
 async function putDoc(d){ IDX.docs.set(d.id, d); const t = tx(["docs"], "readwrite"); t.objectStore("docs").put(d); await done(t); }
 let fixTurn = 0, saving = Promise.resolve();
 let fixer = null;   // correction en cours : {id, page, dirty, task, pdf, next: accords suivants}
-const ASIDE = 2, pagesFor = auto => auto === ASIDE ? setAside : auto ? autoFixed : doubts;
+const isUnsure = l => l.s !== 2 && l.s !== 5 && (l.t === UNREADABLE || l.t.includes("[?]"));   // réponse importée : illisible, ou caractère douteux
+const unsure = d => Object.entries(d.ocr || {}).map(([n, o]) => [+n, (o.l || []).filter(isUnsure).length]).filter(x => x[1]);
+const ASIDE = 2, UNSURE = 3, pagesFor = auto => auto === UNSURE ? unsure : auto === ASIDE ? setAside : auto ? autoFixed : doubts;
 async function openFixer(ids, page = 0, whole = false, auto = false){
   const [id, ...next] = ids; if (!IDX.docs.has(id) || OCR.running) return;
   closeSheet(); $("#sh-b").dataset.shown = ""; $("#sh-b").innerHTML = `<div class="note">Ouverture…</div>`; $("#sh-a").innerHTML = "";
@@ -1200,7 +1536,7 @@ async function openFixer(ids, page = 0, whole = false, auto = false){
   const d = IDX.docs.get(id), blob = await reqP(tx(["files"]).objectStore("files").get(id)), o = await openPdf(await blob.arrayBuffer());
   if (turn !== fixTurn) return o.task.destroy();
   fixer = {id, next, dirty: false, whole, auto, page: page || pagesFor(auto)(d)[0]?.[0] || 1, ...o};
-  $("#sheet").classList.add("wide"); $("#sh-t").textContent = (auto === ASIDE ? "Mis de côté : " : auto ? "Corrections automatiques : " : "Corriger : ") + d.title; $("#sh-b").style.whiteSpace = "normal"; openSheet();
+  $("#sheet").classList.add("wide"); $("#sh-t").textContent = (auto === UNSURE ? "Illisible ou incertain : " : auto === ASIDE ? "Mis de côté : " : auto ? "Corrections automatiques : " : "Corriger : ") + d.title; $("#sh-b").style.whiteSpace = "normal"; openSheet();
   await drawFixer();
 }
 // Enregistre les corrections dans l'index de recherche
@@ -1212,7 +1548,7 @@ function closeFixer(){
 const shown = () => fixer && $("#sh-b").dataset.shown === `${fixer.id}:${fixer.page}:${fixer.whole}`;
 async function reindex(id){
   const blob = await reqP(tx(["files"]).objectStore("files").get(id)); if (!blob) return;
-  const pages = await pdfPages(await blob.arrayBuffer()), u = {...IDX.docs.get(id)}; if (!u.id) return;
+  const pages = await pdfPages(await blob.arrayBuffer(), IDX.docs.get(id)), u = {...IDX.docs.get(id)}; if (!u.id) return;
   delete u.stale; await saveText(u, pages);
 }
 async function fixPage(change){
@@ -1230,26 +1566,27 @@ function lineImage(cv, l){
   const c = document.createElement("canvas"); c.width = w; c.height = h; c.getContext("2d").drawImage(cv, x, y, w, h, 0, 0, w, h);
   c.style.width = Math.min(100, 100 * w / cv.width * 1.15) + "%"; return c;
 }
+const fixerNote = d => `Page ${fixer.page} / ${fixer.pdf.numPages} · ${fixer.auto === UNSURE ? `${sum(unsure(d))} passage(s) illisible(s) ou incertain(s)` : `${doubtCount(d)} fragment(s) à vérifier`} dans cet accord`;
 async function drawFixer(){
   const f = fixer, d = IDX.docs.get(f.id), n = f.page, o = d.ocr?.[n], box = $("#sh-b"), seq = f.seq = (f.seq || 0) + 1;
   const live = () => fixer === f && f.seq === seq, ready = () => { box.dataset.shown = `${f.id}:${n}:${f.whole}`; };
   box.dataset.shown = "";
-  $("#sh-m").textContent = `Page ${n} / ${f.pdf.numPages} · ${doubtCount(d)} fragment(s) à vérifier dans cet accord`;
+  $("#sh-m").textContent = fixerNote(d);
   box.innerHTML = `<div class="note">Affichage de la page…</div>`; box.scrollTop = 0; fixerButtons();
   const page = await f.pdf.getPage(n), cv = await straightPage(page, o?.geo, f.whole ? 200 : 300); if (!live()) return free(cv);
   if (f.whole){
-    const text = o?.t ?? await pageText(page); if (!live()) return free(cv);
+    const text = o?.t ?? await pageText(page, layOf(d, n)); if (!live()) return free(cv);
     box.innerHTML = `<div class="note">Corrigez le texte à droite, puis enregistrez la page.</div><div class="pagefix"><div class="pgimg"></div><textarea spellcheck="true"></textarea></div>`;
     box.querySelector(".pgimg").append(cv); box.querySelector("textarea").value = text; ready(); return;
   }
-  const ls = (o?.l || []).map((l, i) => ({...l, i})).filter(l => f.auto === ASIDE ? l.s >= 4 : f.auto ? l.s === 3 && l.o : isDoubtful(l)).sort((a, b) => a.r - b.r || a.x - b.x);
+  const ls = (o?.l || []).map((l, i) => ({...l, i})).filter(l => f.auto === UNSURE ? isUnsure(l) : f.auto === ASIDE ? l.s >= 4 : f.auto ? l.s === 3 && l.o : isDoubtful(l)).sort((a, b) => a.r - b.r || a.x - b.x);
   box.innerHTML = ls.length ? `<div class="note">L'image vient de l'accord, le texte dessous est ce que l'appli a lu. Corrigez-le, puis appuyez sur Entrée pour passer au suivant.</div>`
     : `<div class="note">Aucun fragment douteux sur cette page.</div>`;
   for (const l of ls){
     const el = document.createElement("div"); el.className = "frag"; el.dataset.i = l.i;
     el.append(lineImage(cv, l)); el.insertAdjacentHTML("beforeend", `<div class="row"><textarea rows="${l.t.length > 85 ? 2 : 1}" spellcheck="true" aria-label="Texte lu"></textarea><button class="btn small" data-ok>Valider</button><button class="btn ghost small" data-skip>Rien à lire</button></div>`);
     if (l.o) el.querySelector("canvas").insertAdjacentHTML("afterend", `<div class="note diff" style="margin:0 0 6px">Première lecture : ${wordDiff(l.o, l.t)}</div>`);
-    const inp = el.querySelector("textarea"); inp.value = l.t; inp.dataset.a = l.a ?? 0; inp.dataset.z = l.z ?? 0; box.append(el);
+    const inp = el.querySelector("textarea"); inp.value = l.t; const q = l.t.indexOf("[?]"); inp.dataset.a = l.t === UNREADABLE ? 0 : q >= 0 ? q : l.a ?? 0; inp.dataset.z = l.t === UNREADABLE ? l.t.length : q >= 0 ? q + 3 : l.z ?? 0; box.append(el);
   }
   free(cv); ready();
   box.querySelector(".frag textarea")?.focus();
@@ -1274,7 +1611,7 @@ async function settleFragment(el, state){
   const i = +el.dataset.i, v = el.querySelector("textarea").value.replace(/\s+/g, " ").trim();
   await fixPage(o => {
     o.l = o.l.map((l, k) => k === i ? {...l, t: v, s: state === 2 || !v ? 2 : 1, o: undefined} : l);
-    o.t = composeText(o.l); o.c = pageConf(o.l); if (!worthKeeping(o.l)) delete o.l;
+    o.t = composeText(o.l, o.z); o.c = pageConf(o.l); if (!worthKeeping(o.l)) delete o.l;
   });
   const nx = [...document.querySelectorAll("#sh-b .frag")].find(e => !e.dataset.done);
   el.classList.add("done"); if (nx){ nx.querySelector("textarea").focus(); nx.scrollIntoView({block:"center", behavior:"smooth"}); }
@@ -1282,7 +1619,7 @@ async function settleFragment(el, state){
     const l = IDX.docs.get(fixer.id).ocr[fixer.page].l || [];
     for (const e of document.querySelectorAll("#sh-b .frag")) if (!e.dataset.done && !(l[+e.dataset.i] && isDoubtful(l[+e.dataset.i]))){ e.dataset.done = 1; e.classList.add("done"); } } }
   if (!fixer) return;
-  const d = IDX.docs.get(fixer.id); $("#sh-m").textContent = `Page ${fixer.page} / ${fixer.pdf.numPages} · ${doubtCount(d)} fragment(s) à vérifier dans cet accord`; fixerButtons();
+  const d = IDX.docs.get(fixer.id); $("#sh-m").textContent = fixerNote(d); fixerButtons();
   if (!nx) ($("#fxnext") || $("#fxdoc") || $("#fxend")).focus();   // Entrée passe à la page suivante
 }
 
@@ -1655,7 +1992,7 @@ function sweepDoc(d, D, word){
       applyResult(x, {t, bad: q}, !q.length && x.c >= 75); ch++; if (x.s) hit++;
     }
     if (!word){ const was = l.map(x => x.t).join("\n"); ch += putAside(l, D); if (was !== l.map(x => x.t).join("\n")) ch++; }
-    if (ch){ const u = {...o, l}; u.t = composeText(l); u.c = pageConf(l); if (!worthKeeping(l)) delete u.l; ocr[n] = u; }
+    if (ch){ const u = {...o, l}; u.t = composeText(l, o.z); u.c = pageConf(l); if (!worthKeeping(l)) delete u.l; ocr[n] = u; }
   }
   return {d: {...d, ocr}, hit};
 }
@@ -1736,7 +2073,7 @@ async function recheckPage(reader, page, o){
   todo.forEach((x, i) => { const n = r.lines[i]; if (n.t && digits(n.t) !== digits(x.t)) x.hold = 1;   // deux lectures d'un nombre : on garde la première, à contrôler
     else if (n.t && n.c >= Math.min(x.c, 90) - 3){ x.o ??= x.t; Object.assign(x, {t:n.t, c:Math.round(n.c), m:Math.round(n.m), a:n.a, z:n.z, pc:n.pc, alt:n.alt}); } });
   await verifyLines({l}, im, isDoubtful);
-  const u = {...o, l, p: PASS, ink: INK, t: composeText(l), c: pageConf(l)}; if (!worthKeeping(l)) delete u.l; return u;
+  const u = {...o, l, p: PASS, ink: INK, t: composeText(l, o.z), c: pageConf(l)}; if (!worthKeeping(l)) delete u.l; return u;
 }
 // Second lecteur réglé pour lire une seule ligne ; les demandes passent une par une
 let checker = null;
@@ -1817,7 +2154,7 @@ async function runOcr(ids, onlyPage = 0, lines = false){
       let task = null;
       try{
         const buf = await (await reqP(tx(["files"]).objectStore("files").get(id))).arrayBuffer();
-        const raw = await pdfPages(buf), o = await openPdf(buf), read = {...d.ocr}; task = o.task;
+        const raw = await pdfPages(buf, d), o = await openPdf(buf), read = {...d.ocr}; task = o.task;
         const redo = oldPages(d), again = lines ? staleDoubts(d) : [], queue = sus ? [...(d.sus || [])] : lines ? [...again] : onlyPage ? [onlyPage] : raw.filter(([n, , bad]) => (bad && !read[n]) || redo.includes(n)).map(p => p[0]);
         // enregistre au fur et à mesure : rien n'est perdu si l'appli est fermée au milieu d'un long accord
         let kept = 0; const keepSafe = async () => { if (++kept % 8 || !queue.length || !IDX.docs.has(id)) return; await putDoc({...IDX.docs.get(id), ocr: {...read}, toRead: raw.filter(([n, , bad]) => bad && !read[n]).map(p => p[0]), stale: 1}); };
@@ -1831,11 +2168,11 @@ async function runOcr(ids, onlyPage = 0, lines = false){
             const prev = read[n];
             if (sus){   // la lecture qui a le plus de sens l'emporte ; la page n'est pas reproposée ensuite
               const D = await prepareWords(), was = prev?.t || old, better = !r.t || nonsense(was, D) + .03 < nonsense(r.t, D);
-              read[n] = {...(better ? prev || {t: old, c: 100, kept: true} : {t: r.t, c: r.c, v: READER, p: PASS, ink: INK, ...(r.l && {l: r.l}), ...(r.geo?.length && {geo: r.geo})}), ck: 1};
+              read[n] = {...(better ? prev || {t: old, c: 100, kept: true} : {t: r.t, c: r.c, v: READER, p: PASS, ink: INK, zv: ZV, ...(r.z && {z: r.z}), ...(r.l && {l: r.l}), ...(r.geo?.length && {geo: r.geo})}), ck: 1};
             }
             else if (keep) read[n] = {t: old, c: 100, kept: true};
             else if (prev?.t && wordStats(prev.t).common > wordStats(r.t).common) read[n] = {...prev, v: READER};
-            else read[n] = {t: r.t || old, c: r.blank ? 100 : r.t ? r.c : 0, v: READER, p: PASS, ink: INK, ...(r.l && {l: r.l}), ...(r.geo?.length && {geo: r.geo})};
+            else read[n] = {t: r.t || old, c: r.blank ? 100 : r.t ? r.c : 0, v: READER, p: PASS, ink: INK, zv: ZV, ...(r.z && {z: r.z}), ...(r.l && {l: r.l}), ...(r.geo?.length && {geo: r.geo})};
             if (onlyPage && keep) errs.push("le texte déjà présent est meilleur que la nouvelle lecture, il est conservé");
             count++; $("#ocrbar").style.width = 100 * count / total + "%"; await keepSafe();
           }
@@ -1854,14 +2191,83 @@ async function runOcr(ids, onlyPage = 0, lines = false){
   drawDocs(); render();
   if (onlyPage && viewer){ $("#sh-m").textContent = OCR.last; viewer.text = true; drawPage(); }
 }
+/* Pages lues avant le repérage des tableaux : leurs traits sont cherchés sur une image réduite, sans relire le texte.
+   Seules les zones trouvées sont relues, pour placer chaque valeur dans sa case. Le texte déjà vérifié ou corrigé l'emporte. */
+const unzoned = d => d.type === "pdf" ? Object.keys(d.ocr || {}).map(Number).filter(n => !d.ocr[n].kept && d.ocr[n].t && (d.ocr[n].zv || 0) < ZV) : [];
+// Morceaux d'encre rangée par rangée : suffit pour deviner des colonnes alignées sans lire
+function inkBlocks({w, h, g}, zs){
+  const on = (x, y) => g[y * w + x] < 140, busy = Array.from({length: h}, (_, y) => zs.some(z => y > z.y && y < z.y + z.h)), out = []; let y0 = -1;
+  for (let y = 0; y <= h; y++){
+    let n = 0; if (y < h && !busy[y]) for (let x = 4; x < w - 4; x++) if (on(x, y)) n++;
+    if (n > 5){ if (y0 < 0) y0 = y; continue; }
+    if (y0 >= 0 && y - y0 > 7 && y - y0 < 60){ let a = -1, last = -9; for (let x = 0; x <= w; x++){ let k = 0; if (x < w) for (let q = y0; q < y; q++) if (on(x, q)) k++; if (k > 1){ if (a < 0) a = x; last = x; } else if (a >= 0 && x - last > 6){ if (last - a > 3) out.push({x: a, y: y0, w: last - a + 1, h: y - y0, t: "00000"}); a = -1; } } }
+    y0 = -1;
+  }
+  return out;
+}
+const alikeness = (a, b) => { const m = Math.max(a.length, b.length); return !m || Math.abs(a.length - b.length) > .4 * m ? 0 : 1 - distance(a, b) / m; };
+// Remplace dans le texte d'une page les lignes d'un tableau ou d'un dessin par leur nouvelle écriture. ls : lignes relues dans ces zones
+function weave(text, zs, ls, h, n){
+  const T = text.split("\n"), F = T.map(flat), at = new Map(), rows = new Map(); for (const l of ls) rows.set(l.r, [...(rows.get(l.r) || []), l]);
+  for (const r of rows.values()){
+    const f = flat(r.map(l => l.t).join(" ")); let best = -1, v = .68; F.forEach((x, i) => { const s = alikeness(x, f); if (s > v){ v = s; best = i; } }); if (best < 0) continue;
+    const sp = r.length > 1 ? splitLike(T[best], r.map(l => l.t)) : {parts: [T[best]], score: 1}; r.forEach((l, i) => { at.set(l, best); if (sp.score > .5 && sp.parts[i]) l.t = sp.parts[i]; });
+  }
+  const gone = new Set(), put = new Map();
+  for (const z of zs){
+    const mine = ls.filter(l => within(z, l)), t = z.k === "t" ? tableText(z, mine) : figureText(z, mine, n); if (!t) continue;
+    const idx = [...new Set(mine.map(l => at.get(l)).filter(i => i >= 0))].sort((a, b) => a - b), bag = new Set(flat(mine.map(l => l.t).join(" ")).split(" ")); idx.forEach(i => gone.add(i));
+    if (idx.length) for (let i = Math.max(0, idx[0] - 2); i <= Math.min(T.length - 1, idx.at(-1) + 2); i++){ const w = F[i].split(" ").filter(Boolean); if (w.length && w.filter(x => bag.has(x)).length >= .85 * w.length && (i > idx[0] && i < idx.at(-1) || w.length < 8)) gone.add(i); }
+    const p = idx.length ? idx[0] : Math.round(T.length * Math.min(1, z.y / h)); put.set(p, [...(put.get(p) || []), t]);
+  }
+  const out = []; for (let i = 0; i <= T.length; i++){ out.push(...(put.get(i) || [])); if (i < T.length && !gone.has(i)) out.push(T[i]); } return out.join("\n");
+}
+async function zonePage(reader, page, o){
+  const n = page.pageNumber, cv = await straightPage(page, o.geo, 150), k = pxScale(page) / pxScale(page, 150), im = flatten(toGray(cv)), S = v => Math.round(v * k); free(cv); im.th = 200; if (im.blank) return {...o, zv: ZV};
+  const grow = z => ({...z, x: S(z.x), y: S(z.y), w: S(z.w), h: S(z.h), ...(z.cols && {cols: z.cols.map(S), rows: z.rows.map(S)})}), small = findZones(im), zs = small.map(grow), big = async () => { const c = await straightPage(page, o.geo), g = flatten(toGray(c)); free(c); return g; };
+  if (o.l){
+    const wide = []; for (const z of zs) if (z.k === "t") for (const l of o.l) if (inText(l) && within(z, l)){ const xs = ruleXs(z, l).filter(x => x > l.x + .5 * l.h && x < l.x + l.w - .5 * l.h); if (xs.length) wide.push({l, e: [l.x, ...xs, l.x + l.w]}); }
+    let l = o.l;
+    if (wide.length){   // lignes à cheval sur plusieurs cases, relues case par case ; leur texte d'origine reste la référence
+      const boxes = wide.flatMap(({l, e}) => e.slice(1).map((x, i) => ({x: e[i] + (i ? 6 : 0), y: l.y, w: x - e[i] - (i ? 6 : 0) - (i + 2 < e.length ? 6 : 0), h: l.h}))), r = await (await reader()).read({...await big(), boxes}); let i = 0;
+      const cut = new Map(wide.map(({l, e}) => [l, e.slice(1).map(() => { const b = boxes[i], t = r.lines[i++].t; return [Math.round(b.x), Math.round(b.w), t]; })])); l = o.l.map(x => cut.has(x) ? {...x, k: cut.get(x)} : x);
+    }
+    const z = pageZones(null, l, n, zs); return z.length ? {...o, l, z, zv: ZV, t: composeText(l, z)} : {...o, zv: ZV};
+  }
+  const guess = alignedZones(inkBlocks(im, small)).map(z => grow({...z, x: z.x - 12, y: z.y - 45, w: z.w + 24, h: z.h + 55})); if (!zs.length && !guess.length) return {...o, zv: ZV};
+  const r = await (await reader()).read({...await big(), zones: [...zs.map(z => ({x: z.x - 10, y: z.y - 10, w: z.w + 20, h: z.h + 20})), ...guess], v: cellCuts(zs)}), z = pageZones(null, r.lines, n, zs);
+  return z.length ? {...o, z, zv: ZV, t: weave(o.t, z, r.lines, S(im.h), n)} : {...o, zv: ZV};
+}
+async function runZones(){
+  if (OCR.running || OCR.checking || XC.busy) return; if (fixer) closeSheet();
+  const ids = [...IDX.docs.values()].filter(d => unzoned(d).length).map(d => d.id), total = ids.reduce((a, id) => a + unzoned(IDX.docs.get(id)).length, 0); let count = 0, tabs = 0, figs = 0, changed = 0, lock = null; const errs = [], pool = [], t0 = performance.now();
+  OCR.running = true; OCR.stop = false; $("#ocrstop").disabled = false; drawDocs(); $("#ocrbar").style.width = "0"; $("#ocrmsg").textContent = "Recherche des tableaux et des schémas…";
+  try{
+    lock = await navigator.wakeLock?.request("screen").catch(() => null); const lanes = navigator.maxTouchPoints > 1 ? 1 : Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 2) - 2));
+    for (const id of ids){
+      if (OCR.stop) break; const d = IDX.docs.get(id); if (!d) continue; let o = null;
+      try{
+        o = await openPdf(await (await reqP(tx(["files"]).objectStore("files").get(id))).arrayBuffer()); const queue = unzoned(d), found = {};
+        await Promise.all(Array.from({length: lanes}, async (_, k) => { while (queue.length && !OCR.stop){
+          const n = queue.shift(), page = await o.pdf.getPage(n); found[n] = await zonePage(() => pool[k] ||= startReaders(1).then(r => r[0]), page, d.ocr[n]); page.cleanup(); count++; await new Promise(r => setTimeout(r));
+          const m = Math.ceil((performance.now() - t0) / count * (total - count) / 6e4); $("#ocrbar").style.width = 100 * count / total + "%"; $("#ocrmsg").textContent = `Tableaux et schémas, page ${count}/${total}${count > 9 ? ` · encore ${m < 60 ? m + " min" : Math.floor(m / 60) + " h " + String(m % 60).padStart(2, "0")} environ` : ""} : ${d.title}. ${tabs} tableau(x) et ${figs} schéma(s) trouvés.`;
+          for (const z of found[n].z || []) z.k === "t" ? tabs++ : figs++; } }));
+        const cur = IDX.docs.get(id); if (!cur) continue; const ch = Object.keys(found).some(n => found[n].t !== d.ocr[n].t); await putDoc({...cur, ocr: {...cur.ocr, ...found}, ...(ch && {stale: 1})}); if (ch){ changed++; await reindex(id); }
+      }catch(e){ console.warn(d.name, e); errs.push(`${d.title} : ${e.message || e}`); } finally{ if (o) await o.task.destroy(); }
+    }
+  }catch(e){ errs.push(e.message || String(e)); }
+  for (const p of pool) if (p) p.then(w => w.terminate(), () => {}); lock?.release(); OCR.running = false;
+  OCR.last = (errs.length ? "⚠ " + errs.slice(0, 5).join(" · ") + " " : "") + `${OCR.stop ? "Recherche arrêtée, elle reprendra où elle en était : " : ""}${count} page(s) examinée(s), ${tabs} tableau(x) et ${figs} schéma(s) ou graphique(s) trouvés dans ${changed} accord(s).`; drawDocs(); render();
+}
 // Accords importés avant cette version : repère une fois pour toutes leurs pages illisibles
 const misnamed = d => Object.values(d.ocr || {}).some(o => o.l?.some(l => l.s === 3 && l.o && !l.e && SIGNER.test(l.o)));
 async function checkOldDocs(){
-  const isOld = d => !d.sig || (d.type === "pdf" && d.tv !== TEXT), old = [...IDX.docs.values()].filter(isOld);
+  const isOld = d => !d.sig || ((d.type === "pdf" || d.type === "docx") && d.tv !== TEXT), old = [...IDX.docs.values()].filter(isOld);
   for (const [i, d] of old.entries()){
     if (OCR.running) break;
-    OCR.checking = `Vérification des accords déjà importés (« 1er », renvois de notes, doublons) : ${i + 1}/${old.length}…`; drawOcrBox();
+    OCR.checking = `Vérification des accords déjà importés (tableaux, schémas, doublons) : ${i + 1}/${old.length}…`; drawOcrBox();
     try{
+      if (d.type === "docx"){ const blob = await reqP(tx(["files"]).objectStore("files").get(d.id)); if (blob && IDX.docs.has(d.id)) await saveText(IDX.docs.get(d.id), await docxPages(await blob.arrayBuffer())); continue; }
       if (d.type !== "pdf"){
         const text = [...IDX.chunks.values()].filter(c => c.doc_id === d.id).map(c => c.text).join("\n");
         d.sig = signature(text); resetLinks();
@@ -1903,7 +2309,7 @@ async function checkOldDocs(){
       const ocr = {...cur.ocr}; let ch = 0;
       for (const [n, {from, l}] of Object.entries(found)) if (ocr[n] === from){   // page inchangée entre-temps
         const c = from.l.filter(isDoubtful).length - l.filter(isDoubtful).length; inked += c; ch++;
-        ocr[n] = {...from, l, ink: INK, t: c ? composeText(l) : from.t, c: pageConf(l)}; if (!worthKeeping(l)) delete ocr[n].l; }
+        ocr[n] = {...from, l, ink: INK, t: c ? composeText(l, from.z) : from.t, c: pageConf(l)}; if (!worthKeeping(l)) delete ocr[n].l; }
       if (ch) await putDoc({...cur, ocr, stale: 1});
     }
     OCR.last = [OCR.last, `${inked} paraphe(s), tache(s) ou symbole(s) retiré(s) des fragments.`].filter(Boolean).join(" ");
@@ -1930,6 +2336,9 @@ function readingState(d){
   const fixedN = autoFixed(d).reduce((a, x) => a + x[1], 0);
   if (fixedN) h += `<div class="m">${fixedN} ligne(s) corrigée(s) par la contre-lecture · <button class="link" data-auto="${d.id}">Revoir</button></div>`;
   const asideN = sum(setAside(d));
+  const unN = sum(unsure(d));
+  if (unN) h += `<div class="w">? ${unN} passage(s) illisible(s) ou incertain(s) · <button class="link" data-uns="${d.id}">Voir</button></div>`;
+  const tb = tablesOf(d); if (tb) h += `<div class="m">${tb}</div>`;
   if (asideN) h += `<div class="m">${asideN} élément(s) mis de côté (paraphes, noms manuscrits, taches, petits repères) · <button class="link" data-aside="${d.id}">Voir</button></div>`;
   if (rest.length) h += `<div class="w">⚠ Lecture difficile, à vérifier : ${rest.slice(0, 12).map(n => `<button class="link" data-page="${n}">p. ${n}</button>`).join(", ")}${rest.length > 12 ? "…" : ""}</div>`;
   return h;
@@ -1940,12 +2349,16 @@ function drawOcrBox(){
   const fix = docs.reduce((a, d) => a + doubtCount(d), 0);
   const rw = OCR.running || !fix ? [] : repeatedWords(); $("#wordgo").hidden = !rw.length; $("#wordgo").textContent = `Trancher les ${rw.length} mot(s) répété(s)`;
   $("#fixgo").hidden = OCR.running || !fix; $("#fixgo").textContent = `Corriger les ${fix} fragment(s) douteux`;
-  $("#ocrbox").hidden = !(OCR.running || OCR.checking || n || late || fix || OCR.last);
+  const zn = docs.reduce((a, d) => a + unzoned(d).length, 0), un = docs.reduce((a, d) => a + sum(unsure(d)), 0);
+  $("#zonego").hidden = OCR.running || !!OCR.checking || !zn; $("#zonego").textContent = `Retrouver les tableaux et schémas (${zn} page(s) à examiner)`;
+  $("#unsgo").hidden = OCR.running || !un; $("#unsgo").textContent = `Voir les ${un} passage(s) illisible(s) ou incertain(s)`;
+  $("#ocrbox").hidden = !(OCR.running || OCR.checking || n || late || fix || zn || un || OCR.last);
   $("#ocrstop").hidden = $("#ocrbarbox").hidden = !OCR.running; $("#ocrgo").hidden = OCR.running || !n; $("#linego").hidden = OCR.running || !late;
   if (OCR.running) return;
   $("#ocrgo").textContent = again === n ? `Relire les ${n} page(s) peu fiables` : `Lire les ${n} page(s) restantes`;
   $("#linego").textContent = `Revoir ${late} ligne(s) douteuse(s) à l'image`;
   $("#ocrmsg").textContent = OCR.checking || [OCR.last, fresh.length ? `${fresh.length} accord(s) contiennent des pages sans texte lisible.` : "",
+    zn ? "Les pages lues avant cette version peuvent contenir des tableaux dont les colonnes ont été perdues. Leur recherche ne relit que les tableaux." : "",
     late ? `${late} ligne(s) douteuse(s) peuvent être revues à l'image, sans relire les pages.` : "",
     again ? `${again} page(s) mal lue(s) par l'ancien lecteur seront relues.` : "", n ? "La lecture se fait sur cet appareil, rien n'est envoyé." : ""].filter(Boolean).join(" ");
 }
@@ -1980,7 +2393,8 @@ function drawExchange(){
   $("#xbox").hidden = !docs.length; $("#xstop").hidden = $("#xbarbox").hidden = !XC.busy;
   $("#ctlgo").hidden = $("#impgo").hidden = !idle; $("#susgo").hidden = !idle || !sus; $("#expgo").hidden = !idle || !n;
   $("#susgo").textContent = `Relire les ${sus} page(s) incompréhensibles`; $("#expgo").textContent = `Exporter ${n} fragment(s) pour Claude`;
-  $("#xmsg").textContent = XC.busy || [XC.last, !idle ? "Disponible à la fin de la lecture ou de la vérification en cours." : n ? "L'export contient, pour chaque fragment, l'image de quelques lignes de l'accord, sans son nom. Rien n'est envoyé : c'est vous qui donnez les fichiers." : ""].filter(Boolean).join(" ");
+  const figs = docs.reduce((a, d) => a + figsLeft(d).length, 0); $("#figgo").hidden = !idle || !figs; $("#figgo").textContent = `Exporter ${figs} schéma(s) pour Claude`;
+  $("#xmsg").textContent = XC.busy || [XC.last, !idle ? "Disponible à la fin de la lecture ou de la vérification en cours." : n ? "L'export contient, pour chaque fragment, l'image de quelques lignes de l'accord, sans son nom. Rien n'est envoyé : c'est vous qui donnez les fichiers." : "", idle && figs ? "L'IA de l'appli ne voit pas les dessins. L'export des schémas contient chaque dessin en entier, sans le nom de l'accord." : ""].filter(Boolean).join(" ");
 }
 const xshow = (t, part = 0) => { XC.busy = t; $("#xbar").style.width = 100 * part + "%"; drawExchange(); return new Promise(r => setTimeout(r)); };
 // Passe tout le texte au dictionnaire. Les lignes sans sens rejoignent l'export ; les pages dont on n'a plus les lignes sont à relire une fois
@@ -2002,7 +2416,7 @@ async function controlAll(){
       if (blob){
         const o = await openPdf(await blob.arrayBuffer());
         try{ for (let n = 1; n <= o.pdf.numPages; n++) if (!ocr[n] && !d.toRead?.includes(n)){
-          const page = await o.pdf.getPage(n), t = await pageText(page), ls = t.split("\n").filter(x => /\p{L}{3}/u.test(x)), k = ls.filter(x => senseless(x, D)).length; pages++; tally(t);
+          const page = await o.pdf.getPage(n), t = await pageText(page, layOf(d, n)), ls = t.split("\n").filter(x => /\p{L}{3}/u.test(x)), k = ls.filter(x => senseless(x, D)).length; pages++; tally(t);
           if (k && (k > .2 * ls.length || await imagePixels(page) > 400000)) sus.push(n); page.cleanup();
         } }finally{ await o.task.destroy(); }
       } else { pages += Math.max(0, (d.pages || 1) - Object.keys(ocr).length - (d.toRead?.length || 0)); for (const c of IDX.chunks.values()) if (c.doc_id === id && !ocr[c.page]) tally(c.text); }
@@ -2075,29 +2489,54 @@ async function exportLots(){
   if (cv) free(cv);
   XC.busy = ""; XC.last = (errs.length ? "⚠ " + errs.join(" · ") + " " : "") + (XC.files.length ? `${XC.stop ? "Export interrompu, " : ""}${XC.files.length} fichier(s) prêt(s) : cliquez sur chacun pour l'enregistrer, avant de fermer l'appli.` : "Aucun fichier produit."); drawExchange();
 }
+// Dessins sans description : l'IA de l'appli ne voit pas les images, Claude peut les décrire
+const FIGREF = "#schéma", figsLeft = d => allZones(d).filter(z => z.k === "f" && !z.d);
+async function exportFigures(){
+  if (OCR.running || XC.busy) return; XC.stop = false; XC.last = ""; XC.files.forEach(f => URL.revokeObjectURL(f.url)); XC.files = []; $("#xfiles").innerHTML = "";
+  const docs = [...IDX.docs.values()].filter(d => figsLeft(d).length), all = docs.reduce((a, d) => a + figsLeft(d).length, 0), day = new Date().toISOString().slice(0, 10), errs = []; let list = [], sheets = [], seen = 0;
+  const close = () => { if (!list.length) return; const k = XC.files.length + 1, name = `schemas-${day}-lot-${k}.pdf`, blob = sheetsPdf(sheets, {v: 1, lot: `schemas-${day}-${k}`, items: list}), url = URL.createObjectURL(blob); XC.files.push({url, name}); $("#xfiles").insertAdjacentHTML("beforeend", `<div><a class="link" href="${url}" download="${name}">⬇ ${name}</a> · ${list.length} schéma(s), ${fmtSize(blob.size)}</div>`); list = []; sheets = []; };
+  for (const d of docs){
+    if (XC.stop) break; let o = null;
+    try{
+      o = await openPdf(await (await reqP(tx(["files"]).objectStore("files").get(d.id))).arrayBuffer());
+      for (const z of figsLeft(d)){
+        if (XC.stop) break; await xshow(`Préparation des schémas : ${++seen}/${all}…`, seen / all); const page = await o.pdf.getPage(z.p), cv = await straightPage(page, z.geo, 200), k = pxScale(page, 200) / pxScale(page), x = Math.max(0, z.x * k - 20), y = Math.max(0, z.y * k - 20), w = Math.min(cv.width - x, z.w * k + 40), h = Math.min(cv.height - y, z.h * k + 40), c = document.createElement("canvas"), g = c.getContext("2d");
+        c.width = Math.max(400, w); c.height = h + 50; g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.fillStyle = "#d00000"; g.font = "bold 30px Arial"; g.fillText(String(list.length + 1), 8, 34); g.drawImage(cv, x, y, w, h, 0, 50, w, h); free(cv); page.cleanup();
+        const b = await new Promise(r => c.toBlob(r, "image/jpeg", .8)); sheets.push({w: c.width, h: c.height, jpg: new Uint8Array(await b.arrayBuffer())}); free(c); list.push({n: list.length + 1, p: sheets.length, t: FIGREF, r: [[d.id, (d.sha || "").slice(0, 12), z.p, z.x, z.y, FIGREF]]}); if (list.length >= 60) close();
+      }
+    }catch(e){ errs.push(`${d.title} : ${e.message || e}`); } finally{ if (o) await o.task.destroy(); }
+  }
+  close(); XC.busy = ""; XC.last = (errs.length ? "⚠ " + errs.join(" · ") + " " : "") + (XC.files.length ? `${XC.files.length} fichier(s) prêt(s) : cliquez sur chacun pour l'enregistrer, avant de fermer l'appli.` : "Aucun fichier produit."); drawExchange();
+}
 // Réponses : texte exact, "" si rien n'est à lire, null si le passage est illisible. Une ligne changée entre-temps n'est pas touchée
 const UNREADABLE = "[passage illisible]";
 async function importAnswers(files){
-  if (OCR.running || XC.busy) return; let hit = 0, fixed = 0, none = 0, lost = 0, skip = 0; const errs = [], touched = new Set();
+  if (OCR.running || XC.busy) return; let hit = 0, fixed = 0, none = 0, lost = 0, skip = 0, drawn = 0; const errs = [], touched = new Set();
   await xshow("Lecture des réponses…");
   for (const f of files) try{
     const j = JSON.parse(await f.text()); if (j.format !== "accords-ia-reponses" || !Array.isArray(j.items)) throw new Error("ce n'est pas un fichier de réponses");
     const by = new Map(); for (const it of j.items){ if (!Array.isArray(it.r) || !(it.a === null || typeof it.a === "string")) continue; for (const r of it.r){ const d = [...IDX.docs.values()].find(d => d.id === r[0] && (d.sha || "").startsWith(r[1])) || [...IDX.docs.values()].find(d => r[1] && (d.sha || "").startsWith(r[1])); if (!d){ skip++; continue; } if (!by.has(d.id)) by.set(d.id, []); by.get(d.id).push([r, it.a]); } }
     for (const [id, rs] of by){
-      const d = IDX.docs.get(id), ocr = {...d.ocr}, open = {}, h0 = hit;
+      const d = IDX.docs.get(id), ocr = {...d.ocr}, open = {}, h0 = hit; let lay = d.lay;
       for (const [[, , n, x, y, t], a] of rs){
+        if (t === FIGREF){   // description d'un dessin : elle remplace sa ligne dans le texte
+          const o = ocr[n], own = o && !o.kept, at = z => z.k === "f" && z.x === x && z.y === y, z = (own ? o.z : lay?.[n])?.find(at); if (!z || !a || z.d){ skip++; continue; }
+          const v = a.replace(/\s+/g, " ").trim(), zs = (own ? o.z : lay[n]).map(q => q === z ? {...q, d: v} : q); hit++; drawn++;
+          if (!own){ lay = {...lay, [n]: zs}; continue; }
+          const k = o.z.filter(q => q.k === "f").indexOf(z); let i = -1; ocr[n] = {...o, z: zs, t: o.l ? o.t : o.t.split("\n").map(s => s.startsWith(FIG) && ++i === k ? figureText({...z, d: v}, [], n) : s).join("\n")}; if (o.l) open[n] ||= o.l.map(l => ({...l})); continue;
+        }
         if (ocr[n]?.l && !open[n]) open[n] = ocr[n].l.map(l => ({...l}));
         const l = open[n]?.find(l => l.x === x && l.y === y && l.t === t && l.s !== 1 && l.s !== 2 && !l.e); if (!l){ skip++; continue; }
         const v = a === null ? UNREADABLE : a.replace(/\s+/g, " ").trim(); hit++; delete l.q; delete l.ns; l.a = l.z = 0; l.e = 1;
         if (!v){ l.s = 5; delete l.o; none++; continue; }
         l.o ??= l.t; l.t = v; l.s = 3; l.c = l.m = a === null ? 60 : 99; if (l.o === v) delete l.o; else if (a !== null) fixed++; if (a === null) lost++;
       }
-      for (const n in open) ocr[n] = {...ocr[n], l: open[n], t: composeText(open[n]), c: pageConf(open[n])};
-      if (hit > h0){ await putDoc({...d, ocr, stale: 1}); touched.add(id); }
+      for (const n in open) ocr[n] = {...ocr[n], l: open[n], t: composeText(open[n], ocr[n].z), c: pageConf(open[n])};
+      if (hit > h0){ await putDoc({...d, ocr, ...(lay && {lay}), stale: 1}); touched.add(id); }
     }
   }catch(e){ errs.push(`${f.name} : ${e.message || e}`); }
   let i = 0; for (const id of touched){ await xshow(`Mise à jour de la recherche : accord ${++i}/${touched.size}…`, i / touched.size); await (saving = saving.then(() => reindex(id)).catch(e => console.warn(id, e))); }
-  XC.busy = ""; XC.last = (errs.length ? "⚠ " + errs.join(" · ") + " " : "") + `${hit} fragment(s) réglé(s) dans ${touched.size} accord(s) : ${fixed} corrigé(s), ${hit - fixed - none - lost} confirmé(s), ${none} sans texte, ${lost} illisible(s).` + (skip ? ` ${skip} ignoré(s), car déjà traités ou modifiés.` : "");
+  XC.busy = ""; XC.last = (errs.length ? "⚠ " + errs.join(" · ") + " " : "") + `${hit} fragment(s) réglé(s) dans ${touched.size} accord(s) : ${fixed} corrigé(s), ${hit - fixed - none - lost - drawn} confirmé(s), ${none} sans texte, ${lost} illisible(s)${drawn ? `, ${drawn} schéma(s) décrit(s)` : ""}.` + (skip ? ` ${skip} ignoré(s), car déjà traités ou modifiés.` : "");
   drawDocs(); render();
 }
 
@@ -2195,7 +2634,7 @@ function toSources(found, queries){
     const d = IDX.docs.get(c.doc_id) || {}, base = isAmendment(d) ? IDX.docs.get(families().roots.get(d.id)) : null, body = text || c.text;
     const next = all.get(c.doc_id)?.[c.seq + 1], last = page2 || Math.max(c.page, next?.article === c.article ? next.page : c.page);
     return {mod:mod || [], base: base && {id:base.id, title:base.title, date:base.date}, also: also && fmtDate(also.date), n:i + 1, doc_id:c.doc_id, title:d.title, date:d.date,
-      article:c.article, page:c.page, text:body, end:endOf(d), start:startOf(d), bad:badReading(c.doc_id, c.page, last, body), snippet:snippet(body, stems)};
+      article:c.article, page:c.page, last, text:body, end:endOf(d), start:startOf(d), bad:badReading(c.doc_id, c.page, last, body), snippet:snippet(body, stems)};
   });
 }
 
@@ -2247,7 +2686,7 @@ const thinkOff = () => /^Qwen3/.test(AI.model || "") ? {extra_body:{enable_think
 const noThink = t => t.replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim();
 const tooLong = e => /context window|ContextWindow/i.test(`${e?.name} ${e?.message || e}`);
 async function complete(messages, max_tokens, temperature = .1){
-  const r = await AI.engine.chat.completions.create({messages, max_tokens, temperature, ...thinkOff()}), x = r.usage?.extra;
+  const r = await AI.engine.chat.completions.create({messages:messages.map(m => ({...m, content:blindFigs(m.content)})), max_tokens, temperature, ...thinkOff()}), x = r.usage?.extra;
   if (x?.decode_tokens_per_s) AI.speed = [x.prefill_tokens_per_s, x.decode_tokens_per_s].map(v => Math.max(1, Math.round(v))), pref.set("speed", AI.speed);
   return noThink(r.choices?.[0]?.message?.content || "");
 }
@@ -2266,6 +2705,8 @@ Règles absolues :
 - Hiérarchie : un avenant prévaut sur le texte plus ancien, mais seulement pour ce qu'il modifie ; le reste du texte d'origine continue de s'appliquer. Donne comme règle actuelle celle de l'avenant le plus récent. Un extrait marqué ÉCHÉANCE DÉPASSÉE n'est plus applicable en principe : dis-le.
 - Écarte les extraits sans rapport avec la question, sans les mentionner. Si la réponse n'est pas dans les extraits, dis-le franchement.`;
 const BADRULE = `\n- Un extrait marqué MAL TRANSCRIT vient d'un scan mal lu : ne devine jamais un mot ou un chiffre illisible. Si ta réponse s'appuie sur une ligne entourée de [MAL TRANSCRIT PAR L'OCR : …], écris clairement que ce passage est mal transcrit à cause de l'OCR et qu'il faut le vérifier sur la page.`;
+const FIGRULE = `\n- Un extrait peut contenir un tableau (lignes « | … | »). La première ligne donne les titres des colonnes et la première colonne donne le cas. Prends la valeur à la croisée de la bonne ligne et de la bonne colonne, avec ces deux titres, sans la mélanger avec les cases voisines. Une case vide veut dire que le tableau ne donne pas de valeur.
+- Une ligne « [DESSIN NON LU…] » signale un graphique ou un schéma que tu ne vois pas. Ne donne aucune valeur ni aucun ordre venant de ce dessin : écris que l'information est dans le dessin et qu'il faut regarder l'image, affichée sous ta réponse. Une ligne « décrit d'après l'image » peut être utilisée comme le texte.`;
 function answerFormat(sources){
   const changed = sources.some(s => s.mod.length || s.base);
   return `Rédige une réponse complète et développée en français, en Markdown, avec ces parties, dans cet ordre :
@@ -2307,7 +2748,7 @@ function sourceText(sources){
     }
     const lines = new Set(s.bad.flatMap(b => b.lines.map(flat)));
     const text = lines.size ? s.text.split("\n").map(l => lines.has(flat(l)) ? `[MAL TRANSCRIT PAR L'OCR : « ${l} »]` : l).join("\n") : s.text;
-    return `${head}[S${s.n}] ${s.article}, page ${s.page}${expired(s) ? `\nEXPIRÉ depuis le ${frDate(s.end)}` : ""}${future(s) ? `\nPAS ENCORE EN VIGUEUR avant le ${frDate(s.start)}` : ""}${s.mod.length ? `\nTEXTE ANCIEN, en partie remplacé par ${s.mod.map(m => `${m.title} du ${frDate(m.date)} (${m.what}${newer(m)})`).join(" ; ")}` : ""}${s.bad.length ? "\nMAL TRANSCRIT : extrait issu d'un scan en partie mal lu" : ""}\n${text}`;
+    return `${head}[S${s.n}] ${s.article}, page ${s.page}${expired(s) ? `\nEXPIRÉ depuis le ${frDate(s.end)}` : ""}${future(s) ? `\nPAS ENCORE EN VIGUEUR avant le ${frDate(s.start)}` : ""}${s.mod.length ? `\nTEXTE ANCIEN, en partie remplacé par ${s.mod.map(m => `${m.title} du ${frDate(m.date)} (${m.what}${newer(m)})`).join(" ; ")}` : ""}${s.bad.length ? "\nMAL TRANSCRIT : extrait issu d'un scan en partie mal lu" : ""}\n${blindFigs(text)}`;
   }).join("\n\n");
 }
 
@@ -2326,7 +2767,7 @@ async function expertAnswer(question, prev, wait, onText){
     let text = "", reason = "";
     try{
       const stream = await AI.engine.chat.completions.create({stream:true, temperature:.1, top_p:.9, max_tokens:answer, ...thinkOff(), messages:[
-        {role:"system", content:ROLE + (sources.some(s => s.bad.length) ? BADRULE : "")},
+        {role:"system", content:ROLE + (sources.some(s => s.bad.length) ? BADRULE : "") + (sources.some(s => /^(?:\||\[Schéma ou graphique)/m.test(s.text)) ? FIGRULE : "")},
         {role:"user", content:`${sourceText(sources)}\n\n=====\n${prev ? `Question précédente : ${prev.q.slice(0, 300)}\nRéponse donnée : ${prev.a.replace(/\[S[^\]]*\]/g, "").replace(/^## .*$/gm, "").trim().slice(0, 500)}\n\n` : ""}Question du pilote : ${question}\n${validity(sources)}\n\n${answerFormat(sources)}`}]});
       for await (const ch of stream){ const c = ch.choices?.[0]; text += c?.delta?.content || ""; reason = c?.finish_reason || reason; const t = noThink(text).replace(/^\s*##\s*Analyse[\s\S]*?(?=^## |$(?![\s\S]))/m, "").trim(); if (t) onText(t); }
     }catch(e){ if (tooLong(e) && turn < 3){ budget *= .7; continue; } throw e; }
@@ -2375,6 +2816,7 @@ function extras(h){
   if (h.unknown?.length) x += `<div class="note"><mark class="odd">Chiffres surlignés</mark> : absents tels quels des textes cités. C'est un calcul de l'IA ou une erreur, à contrôler (${esc(h.unknown.slice(0, 10).join(" ; "))}).</div>`;
   for (const l of h.lines || []) x += `<div class="frise"><div class="ft">Du texte de base au dernier avenant</div><ol>${l.map((d, i) => `<li class="${d.cited ? "on" : ""}"><button class="link" data-see="${d.id}:1">${esc(d.title)}</button>
     <div class="m">${esc(fmtDate(d.date) || "sans date")}${d.start && d.start !== d.date ? ` · en vigueur le ${fmtDate(d.start)}` : ""}${i === l.length - 1 ? " · <b>texte le plus récent</b>" : ""}${d.end ? ` · ${d.end < today() ? "échéance dépassée" : "échéance"} (${fmtDate(d.end)})` : ""}</div><div>${esc(d.what)}</div>${i ? `<button class="link" data-cmp="${l[0].id}:${d.id}">Voir ce qui change</button>` : ""}</li>`).join("")}</ol></div>`;
+  const pics = cropsFor(h.sources); if (pics.length) x += `<details class="refs picbox"><summary>Tableaux et schémas cités, tels qu'ils sont dans l'accord (${Math.min(8, pics.length)})</summary><div class="pics"></div></details>`;
   if (h.seen) x += `<div class="note">${h.seen} passage(s) lu(s) dans ${h.seenDocs} texte(s).</div>`;
   if (h.analysis) x += `<details class="refs"><summary>Comment l'IA a comparé les textes</summary>${md(h.analysis)}</details>`;
   return x;
@@ -2614,7 +3056,7 @@ function render(){
         "Quelles primes sont prévues ?", "Travail le dimanche : quelles majorations ?"].map(x => `<button data-ex="${esc(x)}">${esc(x)}</button>`).join("")}</div>` : ""}</div>`;
     return;
   }
-  t.innerHTML = history.map(renderMsg).join("");
+  t.innerHTML = history.map(renderMsg).join(""); const last = t.lastElementChild?.querySelector(".picbox"); if (last) last.open = true;
 }
 function setMode(m){
   mode = m; pref.set("mode", m);
@@ -2695,7 +3137,7 @@ async function openDoc(docId, page){
     const chunks = [...IDX.chunks.values()].filter(c => c.doc_id === docId).sort((a, b) => a.seq - b.seq);
     $("#sh-b").style.whiteSpace = "pre-wrap"; $("#sh-a").innerHTML = "";
     const txt = joinChunks(chunks).map(l => l[0]).join("\n");
-    $("#sh-b").textContent = txt;
+    $("#sh-b").innerHTML = rich(txt);
   }
 }
 async function drawPage(){
@@ -2703,9 +3145,9 @@ async function drawPage(){
   $("#pn").textContent = `Page ${n} / ${pdf.numPages}`;
   $("#pt").textContent = v.text ? "Voir la page" : "Texte lu"; $("#po").hidden = !!read || OCR.running;
   if (v.text){
-    const txt = read?.t ?? await pageText(page);
+    const txt = (read?.kept ? null : read?.t) ?? await pageText(page, layOf(IDX.docs.get(v.docId), n));
     if (viewer !== v || v.page !== n || !v.text) return;
-    $("#sh-b").style.whiteSpace = "pre-wrap"; $("#sh-b").textContent = txt.trim() || "Aucun texte lu sur cette page."; return;
+    $("#sh-b").style.whiteSpace = "pre-wrap"; $("#sh-b").innerHTML = rich(txt.trim() || "Aucun texte lu sur cette page."); return;
   }
   $("#sh-b").style.whiteSpace = "normal";
   const box = $("#sh-b"), w = box.clientWidth - 40, base = page.getViewport({scale:1});
@@ -2716,9 +3158,39 @@ async function drawPage(){
   if (viewer !== v || v.page !== n || v.text) return;
   box.innerHTML = ""; box.appendChild(cv); box.scrollTop = 0;
 }
+/* Tableaux et dessins d'une page, et leur image découpée dans l'accord */
+const zonesAt = (d, n) => { const o = d?.ocr?.[n], own = o && !o.kept; return ((own ? o.z : d?.lay?.[n]) || []).map(z => ({...z, p: +n, geo: z.geo || (own ? o.geo : undefined)})); };
+const allZones = d => [...new Set([...Object.keys(d.ocr || {}), ...Object.keys(d.lay || {})])].flatMap(n => zonesAt(d, n));
+function tablesOf(d){ const z = allZones(d), t = z.filter(x => x.k === "t").length, f = z.length - t; return [t && `${t} tableau(x) en colonnes`, f && `${f} schéma(s) ou graphique(s)`].filter(Boolean).join(" · "); }
+function cropsFor(sources){
+  const out = new Map(); for (const s of sources || []){ const d = IDX.docs.get(s.doc_id), t = flat(s.text); if (!d) continue;
+    for (let n = s.page; n <= Math.min(s.page + 6, s.last || s.page); n++) for (const z of zonesAt(d, n)) if (z.k === "t" ? z.hd && t.includes(z.hd) : s.text.includes(`${FIG}, page ${n},`)) out.set(`${d.id}:${n}:${z.x}:${z.y}`, {id: d.id, n, z, s}); }
+  return [...out.values()];
+}
+const cropCache = new Map();
+async function cropImages(list, show){   // une seule ouverture par accord
+  const by = new Map(); for (const c of list) by.has(c.id) ? by.get(c.id).push(c) : by.set(c.id, [c]);
+  for (const [id, cs] of by){
+    let o = null; try{
+      for (const c of cs){ const key = `${id}:${c.n}:${c.z.x}:${c.z.y}:${c.z.w}`;
+        if (!cropCache.has(key)){
+          o ||= await openPdf(await (await reqP(tx(["files"]).objectStore("files").get(id))).arrayBuffer()); const page = await o.pdf.getPage(c.n), cv = await straightPage(page, c.z.geo, 200), k = pxScale(page, 200) / pxScale(page), x = Math.max(0, c.z.x * k - 14), y = Math.max(0, c.z.y * k - 14), w = Math.min(cv.width - x, c.z.w * k + 28), h = Math.min(cv.height - y, c.z.h * k + 28), cut = document.createElement("canvas");
+          cut.width = w; cut.height = h; cut.getContext("2d").drawImage(cv, x, y, w, h, 0, 0, w, h); free(cv); page.cleanup(); const b = await new Promise(r => cut.toBlob(r, "image/png")); free(cut); cropCache.set(key, URL.createObjectURL(b)); if (cropCache.size > 60){ const [old, url] = cropCache.entries().next().value; URL.revokeObjectURL(url); cropCache.delete(old); } }
+        show(c, cropCache.get(key)); }
+    }catch(e){ console.warn("image du tableau", e); } finally{ if (o) await o.task.destroy(); }
+  }
+}
+const picName = c => `${c.z.k === "t" ? "Tableau" : "Schéma ou graphique"}, ${c.s.n ? `[S${c.s.n}] ` : ""}${c.s.title}, page ${c.n}`;
+function fillPics(box, sources){
+  if (box.dataset.done) return; box.dataset.done = 1; const list = cropsFor(sources).slice(0, 8);
+  for (const c of list){ const f = document.createElement("figure"); f.className = "pic"; f.innerHTML = `<figcaption>${esc(picName(c))} · <button class="link" data-see="${c.id}:${c.n}">Voir la page</button></figcaption>`; c.el = f; box.append(f); }
+  cropImages(list, (c, url) => { const i = new Image(); i.src = url; i.alt = picName(c); c.el.prepend(i); });
+}
+// Texte d'un accord, tableaux mis en forme
+const rich = t => t.split(/((?:^\|.*\|$\n?)+)/m).map((x, i) => i % 2 ? md(x) : esc(x)).join("");
 function showExcerpt(s){
   $("#sh-t").textContent = `${s.n ? "S" + s.n + " — " : ""}${s.title}`; $("#sh-m").textContent = meta(s);
-  $("#sh-b").style.whiteSpace = "pre-wrap"; $("#sh-b").textContent = s.text;
+  $("#sh-b").style.whiteSpace = "pre-wrap"; $("#sh-b").innerHTML = `${rich(s.text)}<div class="pics"></div>`; fillPics($("#sh-b .pics"), [s]);
   $("#sh-a").innerHTML = `<button class="btn" id="opendoc">Ouvrir le document${s.page ? " à la page " + s.page : ""}</button>`;
   $("#opendoc").onclick = () => openDoc(s.doc_id, s.page);
   openSheet();
@@ -2791,6 +3263,7 @@ $("#nav").addEventListener("click", e => {
   if (b.dataset.view === "ia") storageInfo();
 });
 $("#newchat").onclick = () => { if (!busy){ history = []; saveChat(); render(); } };
+$("#thread").addEventListener("toggle", e => { if (e.target.open && e.target.matches?.(".picbox")) fillPics(e.target.querySelector(".pics"), history[+e.target.closest(".msg").dataset.idx]?.sources); }, true);
 $("#thread").addEventListener("click", e => {
   const ex = e.target.closest("[data-ex]"); if (ex){ ask(ex.dataset.ex); return; }
   const cp = e.target.closest("[data-cmp]"); if (cp){ openCompare(...cp.dataset.cmp.split(":").map(Number)); return; }
@@ -2809,6 +3282,7 @@ $("#doclist").addEventListener("click", e => {
   const lk = e.target.closest("[data-link]"); if (lk){ openLink(+lk.dataset.link); return; }
   const nr = e.target.closest("[data-near]"); if (nr){ openDoc(+nr.dataset.near, 1); return; }
   const au = e.target.closest("[data-auto]"); if (au){ openFixer([+au.dataset.auto], 0, false, true); return; }
+  const uns = e.target.closest("[data-uns]"); if (uns){ openFixer([+uns.dataset.uns], 0, false, UNSURE); return; }
   const as = e.target.closest("[data-aside]"); if (as){ openFixer([+as.dataset.aside], 0, false, ASIDE); return; }
   const fx = e.target.closest("[data-fix]"); if (fx){ openFixer([+fx.dataset.fix]); return; }
   const pg = e.target.closest("[data-page]"); if (pg){ openDoc(+pg.closest(".doc").dataset.id, +pg.dataset.page); return; }
@@ -2819,7 +3293,8 @@ $("#importreport").addEventListener("click", e => { const b = e.target.closest("
   if (rm) confirmBtn(rm, "Confirmer la suppression ?", async () => { await removeDoc(+rm.dataset.rm); rm.replaceWith("Ancien supprimé."); drawDocs(); status(); });
 });
 $("#ocrgo").onclick = () => runOcr([...IDX.docs.values()].filter(queueSize).map(d => d.id));
-$("#wordgo").onclick = openWords;
+$("#wordgo").onclick = openWords; $("#zonego").onclick = runZones; $("#figgo").onclick = exportFigures;
+$("#unsgo").onclick = () => openFixer([...IDX.docs.values()].filter(d => sum(unsure(d))).map(d => d.id), 0, false, UNSURE);
 $("#ctlgo").onclick = controlAll; $("#expgo").onclick = exportLots; $("#xstop").onclick = () => { XC.stop = true; };
 $("#susgo").onclick = () => runOcr([...IDX.docs.values()].filter(d => d.sus?.length).map(d => d.id), 0, "sus");
 $("#impgo").onclick = () => $("#ansinput").click();
