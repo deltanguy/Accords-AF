@@ -79,6 +79,7 @@ Elle est gratuite, sans abonnement, et n'a jamais besoin d'être réinstallée.
 - **Étude des accords** (onglet Accords, bouton **Faire étudier les accords par l'IA**) : l'IA lit chaque texte en entier et rédige sa fiche.
   Pour un avenant, elle note l'ancienne règle, la nouvelle et sa date d'effet. Ces fiches guident ensuite ses recherches.
   La lecture peut durer plusieurs heures pour beaucoup de pages ; elle reprend où elle s'est arrêtée et ne relit que ce qui a changé.
+  Les passages identiques d'une version d'un accord à l'autre ne sont lus qu'une fois. L'étude est facultative : vous pouvez poser des questions avant la fin.
 
 ## Limites à connaître
 

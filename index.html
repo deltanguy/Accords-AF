@@ -2246,7 +2246,8 @@ const thinkOff = () => /^Qwen3/.test(AI.model || "") ? {extra_body:{enable_think
 const noThink = t => t.replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim();
 const tooLong = e => /context window|ContextWindow/i.test(`${e?.name} ${e?.message || e}`);
 async function complete(messages, max_tokens, temperature = .1){
-  const r = await AI.engine.chat.completions.create({messages, max_tokens, temperature, ...thinkOff()});
+  const r = await AI.engine.chat.completions.create({messages, max_tokens, temperature, ...thinkOff()}), x = r.usage?.extra;
+  if (x?.decode_tokens_per_s) AI.speed = [x.prefill_tokens_per_s, x.decode_tokens_per_s].map(Math.round);
   return noThink(r.choices?.[0]?.message?.content || "");
 }
 
@@ -2382,13 +2383,43 @@ function extras(h){
    Reprise possible à tout moment ; un morceau n'est relu que si son texte a changé. */
 const STUDY = {running:false, stop:false, hold:false, t:0, n:0}, STUDYV = 1, PART = 9000;
 const hash = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33 ^ s.charCodeAt(i)) >>> 0; return h.toString(36) + s.length.toString(36); };
+const partCache = new WeakMap();   // vidé avec la liste des passages, donc dès qu'un texte change
 function studyParts(d){
+  const list = byDoc().get(d.id) || []; if (partCache.has(list)) return partCache.get(list);
   const out = []; let cur = null;
-  for (const c of byDoc().get(d.id) || []){
+  for (const c of list){
     if (!cur || cur.size + c.text.length > PART) out.push(cur = {size:0, chunks:[]});
     cur.chunks.push(c); cur.size += c.text.length;
   }
-  return out.map(p => ({...p, h: STUDYV + hash(p.chunks.map(c => c.text).join("\n"))}));
+  const res = out.map(p => ({...p, h: STUDYV + hash(p.chunks.map(c => c.text).join("\n"))})); partCache.set(list, res); return res;
+}
+/* Une version reprend souvent la précédente presque mot pour mot : l'IA ne lit que les passages nouveaux.
+   Deux textes sont comparés par suites de 4 mots. Toute suite contenant un chiffre doit être identique : un seul chiffre changé fait relire le passage. */
+function grams(text){
+  const w = flat(text).split(" "), all = [], num = [];
+  for (let i = 0; i + 4 <= w.length; i++){
+    const g = w[i] + " " + w[i + 1] + " " + w[i + 2] + " " + w[i + 3]; let h = 5381; for (let k = 0; k < g.length; k++) h = (h * 33 ^ g.charCodeAt(k)) >>> 0;
+    if (/\d/.test(g)) num.push(h); else if (h % 4 === 0) all.push(h);
+  }
+  return {all, num};
+}
+async function studyPlan(){
+  const seen = new Map(), src = [], plan = [], add = (d, p) => { const k = src.push({id:d.id, h:p.h}) - 1, g = grams(joinChunks(p.chunks).map(x => x[0]).join("\n")); for (const x of g.all) if (!seen.has(x)) seen.set(x, k); for (const x of g.num) if (!seen.has(x)) seen.set(x, k); };
+  const gone = d => { const e = endOf(d); return +!!(e && e < today()); };
+  const docs = [...IDX.docs.values()].filter(d => !STUDY.skip.has(d.id)).sort((a, b) => gone(a) - gone(b) || (b.date || "").localeCompare(a.date || ""));
+  let t = Date.now(); const breathe = async () => { if (Date.now() - t > 60){ await new Promise(r => setTimeout(r)); t = Date.now(); } };
+  for (const d of docs){ const have = new Map((d.card?.parts || []).map(p => [p.h, p])); for (const p of studyParts(d)) if (have.has(p.h) && !have.get(p.h).same) add(d, p); await breathe(); }
+  for (const d of docs) for (const p of studyLeft(d)){
+    if (STUDY.stop) return [];
+    const votes = new Map(), fresh = p.chunks.filter(c => {
+      const g = grams(c.text), hit = g.all.filter(x => seen.has(x)).length;
+      for (const x of g.all){ const k = seen.get(x); if (k !== undefined) votes.set(k, (votes.get(k) || 0) + 1); }
+      return !(g.all.length > 3 && hit >= .9 * g.all.length && g.num.every(x => seen.has(x)));
+    }), from = [...votes].sort((a, b) => b[1] - a[1])[0];
+    plan.push({id:d.id, h:p.h, fresh, size:fresh.reduce((a, c) => a + c.text.length, 0), src: fresh.length ? null : src[from[0]]});
+    if (fresh.length) add(d, p); await breathe();
+  }
+  return plan;
 }
 const studyLeft = d => { const have = new Set((d.card?.parts || []).map(p => p.h)); return studyParts(d).filter(p => !have.has(p.h)); };
 function indexNotes(){
@@ -2399,39 +2430,49 @@ function indexNotes(){
   }
   NOTES.avg = NOTES.len.size ? s / NOTES.len.size : 1;
 }
-const CARD = `Tu es juriste en droit social dans une compagnie aérienne. Tu lis un accord collectif et tu en rédiges la fiche, en français, uniquement d'après le texte fourni. N'invente rien. Recopie les chiffres exactement.
-Format, sans autre commentaire :
-Objet : une phrase.
-Public : qui est concerné.
-Règles : de 4 à 10 lignes commençant par « - », une règle précise par ligne avec ses chiffres et son article.
-Mots courants : 8 à 12 mots ou expressions qu'un pilote emploierait pour chercher ces règles.`;
-const CARD_AV = `\nCe texte est un avenant. Ajoute après « Public » :
-Portée : pour chaque article modifié, une ligne « - » avec l'ancienne règle, la nouvelle, la date d'effet, qui y gagne ou y perd, et la raison donnée en préambule si elle existe.`;
-async function studyPart(d, p){
+const CARD = `Tu es juriste en droit social dans une compagnie aérienne. Tu lis un accord collectif et tu en rédiges une fiche très courte, en français, uniquement d'après le texte fourni. N'invente rien. Recopie les chiffres exactement.
+Format, sans autre commentaire ni phrase d'introduction :
+Objet : une phrase de 25 mots au plus, avec le public concerné.
+Points clés : les 3 à 5 règles principales en quelques mots chacune, séparées par « ; ».
+Mots courants : 8 mots ou expressions qu'un pilote emploierait pour chercher ces règles.`;
+const CARD_AV = `\nCe texte est un avenant. Remplace « Points clés » par :
+Portée : pour chaque article modifié, une ligne « - » de 25 mots au plus : ancienne règle, nouvelle règle, date d'effet, et la raison si le préambule la donne.`;
+async function studyPart(d, chunks){
   const root = families().roots.get(d.id), av = root !== d.id; let old = "";
-  const text = joinChunks(p.chunks).map(x => x[0]).join("\n");
+  const text = joinChunks(chunks).map(x => x[0]).join("\n");
   if (av) old = changes(root, d.id).items.filter(i => i.before && i.after && flat(text).includes(flat(i.after).slice(0, 60))).slice(0, 5).map(i => {   // la version en vigueur juste avant : celle du dernier avenant plus ancien, sinon le texte de base
     const prev = (families().kids.get(root) || []).filter(k => k.id !== d.id && (k.date || "") < (d.date || "")).map(k => [k, changes(root, k.id).items.find(x => x.num === i.num && x.after)]).filter(x => x[1]).pop();
     return i.before.slice(0, 900) + (prev ? `\nPuis modifié par ${prev[0].title} (${frDate(prev[0].date)}) :\n${prev[1].after.slice(0, 600)}` : ""); }).join("\n\n").slice(0, 4000);
-  const pages = [...new Set(p.chunks.map(c => c.page))], bad = pages.some(n => { const o = d.ocr?.[n]; return d.sus?.includes(n) || (o && ((o.c < HARD && !o.fixed) || (o.l || []).some(l => isTarget(l) || l.t === UNREADABLE))); });
-  const ask = n => complete([{role:"system", content:CARD + (av ? CARD_AV : "")}, {role:"user", content:`${d.title} (${frDate(d.date)})${bad ? "\nAttention : scan en partie mal transcrit. Ne devine pas les mots illisibles ; ajoute une ligne « Mal transcrit : » avec les articles concernés." : ""}${old ? `\n\nANCIENS ARTICLES, avant modification :\n${old.slice(0, n / 2)}` : ""}\n\nTEXTE À LIRE :\n${text.slice(0, n)}`}], 700);
+  const pages = [...new Set(chunks.map(c => c.page))], bad = pages.some(n => { const o = d.ocr?.[n]; return d.sus?.includes(n) || (o && ((o.c < HARD && !o.fixed) || (o.l || []).some(l => isTarget(l) || l.t === UNREADABLE))); });
+  const ask = n => complete([{role:"system", content:CARD + (av ? CARD_AV : "")}, {role:"user", content:`${d.title} (${frDate(d.date)})${bad ? "\nAttention : scan en partie mal transcrit. Ne devine pas les mots illisibles ; ajoute une ligne « Mal transcrit : » avec les articles concernés." : ""}${old ? `\n\nANCIENS ARTICLES, avant modification :\n${old.slice(0, n / 2)}` : ""}\n\nTEXTE À LIRE :\n${text.slice(0, n)}`}], av ? 420 : 240);
   for (let n = AI.ctx > 4096 ? 14000 : 7500; ; n *= .7){ try{ return {text: await ask(n), bad}; }catch(e){ if (!tooLong(e) || n < 2000) throw e; } }
 }
 async function study(){
   if (STUDY.running || !AI.engine) return;
-  Object.assign(STUDY, {running:true, stop:false, t:0, n:0, err:""}); drawStudy();
-  const rest = () => [...IDX.docs.values()].sort((a, b) => (b.date || "").localeCompare(a.date || "")).filter(d => !STUDY.skip?.has(d.id) && studyLeft(d).length); STUDY.skip = new Set();
+  Object.assign(STUDY, {running:true, stop:false, t:0, n:0, size:0, left:0, same:0, err:"", now:"", skip:new Set()}); drawStudy();
+  const idle = async () => { while (!STUDY.stop && (busy || STUDY.hold || OCR.running || XC.busy)) await new Promise(r => setTimeout(r, 400)); };
   try{
-    for (let d; !STUDY.stop && (d = rest()[0]);){
-      while (!STUDY.stop && (busy || STUDY.hold || OCR.running || XC.busy)) await new Promise(r => setTimeout(r, 400));
-      if (STUDY.stop) break;
-      const p = studyLeft(d)[0], t0 = Date.now(); STUDY.now = d.title; drawStudy();
-      let r; try{ STUDY.job = studyPart(d, p); r = await STUDY.job; }catch(e){ console.warn(e); STUDY.skip.add(d.id); STUDY.err = `${d.title} : ${e.message || e}`; if (STUDY.skip.size > 3) break; continue; } finally{ STUDY.job = null; }
-      if (STUDY.stop || STUDY.hold || busy) continue;   // interrompue par une question : ce morceau sera repris
-      const cur = IDX.docs.get(d.id); if (!cur) continue;
-      const parts = studyParts(cur), keep = new Map((cur.card?.parts || []).map(x => [x.h, x])); keep.set(p.h, {h:p.h, text:r.text, bad:r.bad, from:p.chunks[0].page, to:p.chunks[p.chunks.length - 1].page});
-      await putDoc({...cur, card:{by:AI.model, parts:parts.map(x => keep.get(x.h)).filter(Boolean)}});
-      NOTES.stale = true; STUDY.t += Date.now() - t0; STUDY.n++;
+    for (let plan; !STUDY.stop && STUDY.skip.size < 4;){
+      await idle(); plan = await studyPlan(); if (!plan.length) break;   // refait à la fin : un texte a pu changer entre-temps
+      STUDY.left = plan.reduce((a, x) => a + x.size, 0); let moved = 0;
+      for (const job of plan){
+        await idle(); if (STUDY.stop || STUDY.skip.size > 3) break;
+        const d = IDX.docs.get(job.id), p = d && !STUDY.skip.has(d.id) && studyLeft(d).find(x => x.h === job.h); if (!p){ STUDY.left -= job.size; continue; }
+        let r;
+        if (job.src){ const o = IDX.docs.get(job.src.id), c = o?.card?.parts?.find(x => x.h === job.src.h); if (!c) continue; r = {text:c.text, bad:c.bad, same:{id:o.id, title:o.title, date:o.date}}; STUDY.same++; }
+        else for (;;){
+          const t0 = Date.now(); STUDY.now = d.title; drawStudy();
+          try{ STUDY.job = studyPart(d, job.fresh); r = await STUDY.job; }catch(e){ console.warn(e); r = null; STUDY.skip.add(d.id); STUDY.err = `${d.title} : ${e.message || e}`; } finally{ STUDY.job = null; }
+          if (r && !STUDY.stop && (STUDY.hold || busy)){ await idle(); if (!STUDY.stop) continue; }   // interrompue par une question : ce morceau est repris
+          if (r && !STUDY.stop){ STUDY.t += Date.now() - t0; STUDY.n++; STUDY.size += job.size; } break;
+        }
+        STUDY.left -= job.size; if (STUDY.stop) break; if (!r) continue;
+        const cur = IDX.docs.get(job.id), parts = cur ? studyParts(cur) : []; if (!parts.some(x => x.h === p.h)) continue;
+        const keep = new Map((cur.card?.parts || []).map(x => [x.h, x]));
+        keep.set(p.h, {h:p.h, text:r.text, bad:r.bad, from:p.chunks[0].page, to:p.chunks[p.chunks.length - 1].page, ...(r.same ? {same:r.same} : {})});
+        await putDoc({...cur, card:{by:AI.model, parts:parts.map(x => keep.get(x.h)).filter(Boolean)}}); NOTES.stale = true; moved++;
+      }
+      if (!moved) break;
     }
   }finally{ STUDY.running = false; if (NOTES.stale) indexNotes(); drawDocs(); }
 }
@@ -2441,14 +2482,14 @@ function drawStudy(){
   const docs = [...IDX.docs.values()], tot = docs.reduce((a, d) => a + studyParts(d).length, 0), left = docs.reduce((a, d) => a + studyLeft(d).length, 0), full = docs.filter(d => d.card && !studyLeft(d).length).length;
   $("#studybox").hidden = !tot || !("gpu" in navigator); $("#studybarbox").hidden = $("#studystop").hidden = !STUDY.running; $("#studygo").hidden = STUDY.running || !left;
   $("#studybar").style.width = Math.round((tot - left) / (tot || 1) * 100) + "%";
-  const min = STUDY.n > 1 ? Math.ceil(STUDY.t / STUDY.n * left / 6e4) : 0, time = min ? `, encore ${min > 90 ? Math.round(min / 60) + " h" : min + " min"} environ` : "";
-  $("#studymsg").textContent = STUDY.running ? `L'IA lit « ${STUDY.now || "…"} » : ${full} accord(s) étudiés sur ${docs.length}${time}. Gardez l'appli ouverte ; la lecture reprend où elle s'est arrêtée.`
+  const min = STUDY.n > 2 ? Math.ceil(STUDY.t / STUDY.size * STUDY.left / 6e4) : 0, time = min ? `, encore ${min > 90 ? Math.round(min / 60) + " h" : min + " min"} environ` : "";
+  $("#studymsg").textContent = STUDY.running ? !STUDY.now ? "Recherche des passages déjà lus dans une autre version…" : `L'IA lit « ${STUDY.now} » : ${full} accord(s) étudiés sur ${docs.length}${time}.${STUDY.same ? ` ${STUDY.same} partie(s) identiques à une autre version, reprises sans relecture.` : ""}${AI.speed ? ` Vitesse : ${AI.speed[0]} jetons lus et ${AI.speed[1]} écrits par seconde.` : ""} Gardez l'appli ouverte ; la lecture reprend où elle s'est arrêtée.`
     : (STUDY.err ? `Dernier problème : ${STUDY.err}. ` : "") + (left ? `${full} accord(s) étudiés par l'IA sur ${docs.length}. Elle lit chaque texte en entier, rédige sa fiche et compare chaque avenant au texte qu'il modifie. Ses réponses s'appuient ensuite sur ces fiches pour mieux chercher.` : `✓ L'IA a étudié les ${docs.length} accord(s).`);
 }
 function openCard(id){
   const d = IDX.docs.get(id); if (!d) return;
   $("#sh-t").textContent = `Fiche : ${d.title}`; $("#sh-m").textContent = "Rédigée par l'IA pour orienter ses recherches. Seul le texte de l'accord fait foi."; $("#sh-a").innerHTML = `<button class="btn" id="opendoc">Ouvrir le document</button>`;
-  $("#sh-b").style.whiteSpace = "normal"; $("#sh-b").innerHTML = `<div class="ans">${d.card.parts.map(p => `<h3>${p.to > p.from ? `Pages ${p.from} à ${p.to}` : `Page ${p.from}`}</h3>${p.bad ? `<div class="ocrwarn">⚠ Certains passages de ces pages sont mal transcrits par la lecture du scan (OCR) : à vérifier sur l'original.</div>` : ""}${md(p.text.replace(/^(Objet|Public|Portée|Règles|Mots courants|Mal transcrit)\s*:/gm, "**$1 :**"))}`).join("")}</div>`;
+  $("#sh-b").style.whiteSpace = "normal"; $("#sh-b").innerHTML = `<div class="ans">${d.card.parts.map(p => `<h3>${p.to > p.from ? `Pages ${p.from} à ${p.to}` : `Page ${p.from}`}</h3>${p.same ? `<div class="note">Texte identique à ${esc(p.same.title)} (${fmtDate(p.same.date) || "sans date"}) : fiche reprise sans relecture.</div>` : ""}${p.bad ? `<div class="ocrwarn">⚠ Certains passages de ces pages sont mal transcrits par la lecture du scan (OCR) : à vérifier sur l'original.</div>` : ""}${md(p.text.replace(/^(Objet|Public|Portée|Règles|Points clés|Mots courants|Mal transcrit)\s*:/gm, "**$1 :**"))}`).join("")}</div>`;
   $("#opendoc").onclick = () => openDoc(id, 1); openSheet();
 }
 
