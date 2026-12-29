@@ -55,6 +55,7 @@ Elle est gratuite, sans abonnement, et n'a jamais besoin d'être réinstallée.
     n'est jamais corrigé automatiquement. **Revoir** montre ce qui a été modifié.
   - Une page bien lue n'est jamais relue. La lecture est enregistrée au fur et à mesure et reprend où elle s'est arrêtée.
     **Revoir les lignes douteuses à l'image** ne relit que ces lignes, pas les pages.
+  - Les numéros de renvoi vers une note sont écrits en petit : « plafond¹ », et « ¹ Plafond fixé par… » en bas de page.
   - Les paraphes et signatures manuscrits sont retirés du texte. Une ligne sans mot reconnaissable (tampon, tache) est mise de côté. **Voir**, sous l'accord, permet de la corriger.
   - **Trancher les mots répétés** : un sigle ou un nom validé une fois est accepté dans tous les accords. Une correction aussi.
   - **Corriger les fragments douteux** affiche l'image de chaque ligne mal lue, avec son texte à corriger dessous. **Corriger toute la
