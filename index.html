@@ -91,6 +91,22 @@
   .sheet .body canvas{display:block;max-width:100%;margin:0 auto;box-shadow:0 1px 6px rgba(0,0,0,.2);background:#fff}
   .sheet .actions{display:flex;gap:10px;padding:12px 20px;border-top:1px solid var(--line);align-items:center;flex-wrap:wrap}
   .close{margin-left:auto;border:0;background:var(--bg);border-radius:50%;width:40px;height:40px;font-size:18px;cursor:pointer;flex:none}
+  .ans h3{border-top:1px solid var(--line);padding-top:14px;margin:20px 0 8px;color:var(--brand)}.ans h3:first-child{border:0;padding:0;margin-top:4px}.ans h4{margin:14px 0 4px;font-size:16px}
+  .ans h3.key + p{background:var(--chip);border-left:4px solid var(--brand);border-radius:8px;padding:12px 14px;font-size:18px}
+  .ans li{margin:5px 0}.ans blockquote{margin:8px 0;padding:4px 14px;border-left:3px solid var(--line);color:var(--muted)}
+  .tw{overflow-x:auto;margin:10px 0;border:1px solid var(--line);border-radius:12px}
+  .tw table{border-collapse:collapse;width:100%;font-size:15px;line-height:1.45}.tw th{background:var(--chip);color:var(--brand);text-align:left;font-size:14px}
+  .tw th,.tw td{padding:9px 12px;border-bottom:1px solid var(--line);vertical-align:top}.tw tr:last-child td{border-bottom:0}.tw td:first-child{font-weight:600}
+  .ans ol.flow{list-style:none;padding:0;counter-reset:f}.ans ol.flow li{counter-increment:f;position:relative;border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:10px 14px 10px 50px;margin:0 0 18px}
+  .ans ol.flow li::before{content:counter(f);position:absolute;left:12px;top:9px;width:26px;height:26px;border-radius:50%;background:var(--brand);color:var(--on-brand);font-weight:700;font-size:14px;display:grid;place-items:center}
+  .ans ol.flow li:not(:last-child)::after{content:"↓";position:absolute;left:19px;bottom:-21px;color:var(--muted);font-weight:700}
+  mark.odd{background:var(--warn-bg);color:var(--warn);border-bottom:2px dotted var(--warn);font-weight:600}
+  .refs{margin-top:14px}.refs summary{cursor:pointer;font-weight:600;color:var(--brand);min-height:32px}
+  .frise{margin:18px 0 6px}.frise .ft{font-weight:700;color:var(--brand);margin-bottom:12px}.frise ol{list-style:none;display:flex;gap:0;overflow-x:auto;margin:0;padding:0 0 6px}
+  .frise li{flex:1 0 190px;position:relative;padding:22px 14px 0 0;margin:0;font-size:14px;line-height:1.4}.frise li::before{content:"";position:absolute;left:0;right:0;top:6px;height:3px;background:var(--line)}
+  .frise li::after{content:"";position:absolute;left:0;top:0;width:15px;height:15px;box-sizing:border-box;border-radius:50%;background:var(--card);border:3px solid var(--muted)}.frise li.on::after{background:var(--brand);border-color:var(--brand)}
+  .frise .m{color:var(--muted)}
+  .ocrwarn{background:var(--warn-bg);border:1px solid var(--warn);border-radius:12px;padding:12px 16px;margin:14px 0;font-size:15px}.ocrwarn b{color:var(--warn)}.ocrwarn ul{margin:6px 0;padding-left:20px}.ocrwarn .q{color:var(--muted)}
   .doc.kid{margin-left:34px}
   .diff del{background:rgba(220,60,40,.16);text-decoration:line-through}.diff ins{background:rgba(20,150,90,.18);text-decoration:underline}
   .diff p{white-space:pre-wrap;margin:6px 0 10px}.diff .m{color:var(--muted);font-size:14px}
@@ -144,6 +160,12 @@
         <button class="btn ghost small" id="wordgo" hidden>Mots répétés</button>
         <button class="btn ghost small" id="ocrstop" hidden>Arrêter</button>
       </div>
+      <div class="report" id="studybox" hidden>
+        <div id="studymsg"></div>
+        <div class="bar" id="studybarbox" hidden><i id="studybar"></i></div>
+        <button class="btn small" id="studygo">Faire étudier les accords par l'IA</button>
+        <button class="btn ghost small" id="studystop" hidden>Mettre en pause</button>
+      </div>
       <div class="report" id="xbox" hidden>
         <b>Contrôle du texte et traitement par lots</b>
         <div id="xmsg" class="note"></div>
@@ -161,7 +183,7 @@
 
     <section class="view" id="view-ia">
       <div class="card">
-        <h3>IA locale sur l'iPad</h3>
+        <h3>IA locale</h3>
         <div id="gpu" class="note"></div>
         <div>Modèle :</div>
         <select id="model"></select>
@@ -191,6 +213,7 @@
     <div class="modehint" id="modehint"></div>
     <form id="form">
       <textarea id="q" rows="1" placeholder="Posez votre question sur les accords…" enterkeyhint="send"></textarea>
+      <button class="btn ghost" id="stopai" type="button" hidden>Arrêter</button>
       <button class="btn" id="send" type="submit">Envoyer</button>
     </form>
   </div>
@@ -210,18 +233,22 @@
    ===================================================================== */
 const PDFJS = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.min.mjs";
 const PDFJS_WORKER = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.worker.min.mjs";
-const WEBLLM = "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2/+esm";
+const WEBLLM = "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.89/+esm";
 const ORT = "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
 const DICO = "https://cdn.jsdelivr.net/npm/an-array-of-french-words@2.0.0/index.json";   // 336 000 mots, licence MIT
 const TESSERACT = "https://cdn.jsdelivr.net/npm/tesseract.js@7.0.0/dist/";
 const TESSERACT_CORE = "https://cdn.jsdelivr.net/npm/tesseract.js-core@7.0.0";
 const TESSERACT_LANG = "https://cdn.jsdelivr.net/npm/@tesseract.js-data/fra@1.0.0/4.0.0_best_int";
-const MODEL_PREFS = [  // du plus léger au plus fin ; la liste réelle vient de WebLLM
-  ["Qwen2.5-1.5B-Instruct", "Qwen 2.5 – 1,5 milliard (recommandé, ≈1 Go)"],
-  ["Qwen2.5-3B-Instruct", "Qwen 2.5 – 3 milliards (plus fin, ≈2 Go, iPad 16 Go conseillé)"],
-  ["Llama-3.2-3B-Instruct", "Llama 3.2 – 3 milliards (≈2 Go)"],
-  ["Llama-3.2-1B-Instruct", "Llama 3.2 – 1 milliard (très léger)"],
+// iPad : Safari s'y annonce comme un Mac, mais avec un écran tactile
+const TOUCH = /iPad|iPhone/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const MODEL_PREFS = [  // la liste réelle vient de WebLLM ; le premier est proposé d'office
+  ["Qwen3.5-4B", "Qwen 3.5 – 4 milliards (expert, ≈2,5 Go à télécharger)"],
+  ["Qwen3.5-2B", "Qwen 3.5 – 2 milliards (plus rapide, ≈1,3 Go)"],
+  ["Qwen3.5-9B", "Qwen 3.5 – 9 milliards (le plus fin mais lent, ≈5,5 Go, Mac de 16 Go ou plus)"],
+  ["Ministral-3-3B-Instruct-2512-BF16", "Ministral 3 – 3 milliards (≈2 Go)"],
+  ["Qwen2.5-1.5B-Instruct", "Qwen 2.5 – 1,5 milliard (ancien modèle, réponses sommaires)"],
 ];
+if (TOUCH) MODEL_PREFS.unshift(...MODEL_PREFS.splice(1, 1));   // iPad de 8 Go : le 2 milliards d'abord
 
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -277,6 +304,11 @@ const SYNONYMES = {
   deplacement:"frais professionnels remboursement deplacement", transport:"frais transport remboursement mobilite durable",
   repas:"titres restaurant restauration panier", maladie:"arret travail maintien salaire carence",
   malade:"maladie arret travail maintien salaire", partiel:"temps partiel prorata", classification:"coefficients niveaux grille",
+  pilote:"pnt navigant technique commandant bord officier pilote ligne", cdb:"commandant bord", opl:"officier pilote ligne copilote",
+  copilote:"officier pilote ligne", commandant:"commandant bord", pnt:"pilote navigant technique",
+  courrier:"rotation vol", rotation:"courrier vol", reserve:"reserve astreinte terrain domicile declenchement", hdv:"heures vol", tsv:"temps service vol",
+  escale:"decoucher hotel escale", decoucher:"escale hotel nuit rotation", off:"jours off repos inactivite", planning:"planning programmation publication",
+  simulateur:"entrainement controle simulateur", qualification:"qualification type stage formation",
   deconnexion:"droit deconnexion", harcelement:"harcelement prevention risques psychosociaux",
 };
 function expandQuery(q){
@@ -475,12 +507,16 @@ function buildChunks(pages){
 
 /* ------------------------------------------------------------ index de recherche (BM25, en mémoire) */
 const IDX = {chunks:new Map(), postings:new Map(), len:new Map(), avg:1, docs:new Map()};
+const NOTES = {chunks:new Map(), postings:new Map(), len:new Map(), avg:1};   // fiches rédigées par l'IA, cherchées à part
+function addPostings(ix, id, toks){
+  const tf = new Map(); for (const t of toks) tf.set(t, (tf.get(t) || 0) + 1);
+  for (const [t, n] of tf){ let p = ix.postings.get(t); if (!p) ix.postings.set(t, p = []); p.push([id, n]); }
+  ix.len.set(id, toks.length);
+}
 function indexChunk(c){
   const doc = IDX.docs.get(c.doc_id);
   const toks = tokens(c.text).concat(tokens(c.article), tokens(c.article), tokens(doc ? doc.title : ""));
-  const tf = new Map(); for (const t of toks) tf.set(t, (tf.get(t) || 0) + 1);
-  for (const [t, n] of tf){ let p = IDX.postings.get(t); if (!p) IDX.postings.set(t, p = []); p.push([c.id, n]); }
-  IDX.chunks.set(c.id, c); IDX.len.set(c.id, toks.length);
+  addPostings(IDX, c.id, toks); IDX.chunks.set(c.id, c);
 }
 function finishIndex(){
   let s = 0; for (const v of IDX.len.values()) s += v;
@@ -490,9 +526,9 @@ function unindexDoc(docId){
   const ids = new Set(); for (const [id, c] of IDX.chunks) if (c.doc_id === docId) ids.add(id);
   for (const [t, p] of IDX.postings){ const f = p.filter(x => !ids.has(x[0])); if (f.length) IDX.postings.set(t, f); else IDX.postings.delete(t); }
   for (const id of ids){ IDX.chunks.delete(id); IDX.len.delete(id); }
-  IDX.docs.delete(docId); resetLinks(); finishIndex();
+  IDX.docs.delete(docId); resetLinks(); finishIndex(); NOTES.stale = true;
 }
-function search(queries, limit = 15, perDoc = 4){
+function rank(IDX, queries){
   const N = IDX.chunks.size || 1, k1 = 1.2, b = 0.75, scores = new Map();
   queries.forEach((q, qi) => {
     const w = qi === 0 ? 1 : 0.7;
@@ -505,8 +541,11 @@ function search(queries, limit = 15, perDoc = 4){
       }
     }
   });
+  return [...scores].sort((a, b) => b[1] - a[1]);
+}
+function search(queries, limit = 15, perDoc = 4){
   const out = [], perCount = new Map();
-  for (const [id] of [...scores].sort((a, b) => b[1] - a[1])){
+  for (const [id] of rank(IDX, queries)){
     const c = IDX.chunks.get(id), n = perCount.get(c.doc_id) || 0;
     if (n >= perDoc) continue;
     perCount.set(c.doc_id, n + 1); out.push(c);
@@ -533,8 +572,9 @@ function snippet(text, stems, width = 320){
    Dans une même famille, le document le plus ancien est le socle ; les plus récents le modifient ou le complètent.
    Le lien est déduit du texte, et l'utilisateur peut toujours le corriger (doc.link : absent = automatique, 0 = aucun). */
 let famCache = null, artCache = new Map(), chgCache = new Map();
-function resetLinks(){ nearCache = famCache = null; artCache = new Map(); chgCache = new Map(); }
-const byDoc = () => { const m = new Map(); for (const c of IDX.chunks.values()) m.has(c.doc_id) ? m.get(c.doc_id).push(c) : m.set(c.doc_id, [c]);
+function resetLinks(){ docCache = null; endCache = new Map(); nearCache = famCache = null; artCache = new Map(); chgCache = new Map(); }
+let docCache = null, endCache = new Map();
+const byDoc = () => { if (docCache) return docCache; const m = docCache = new Map(); for (const c of IDX.chunks.values()) m.has(c.doc_id) ? m.get(c.doc_id).push(c) : m.set(c.doc_id, [c]);
   for (const a of m.values()) a.sort((x, y) => x.seq - y.seq); return m; };
 // Lignes du document [texte, page], sans les répétitions dues au chevauchement des passages
 function joinChunks(chunks){
@@ -607,6 +647,7 @@ function laterDocs(d){
   return (r === d.id ? kids : kids.filter(k => k.id !== d.id && (k.date || "") > (d.date || ""))).slice().reverse();
 }
 const flat = s => (norm(s).match(/[a-z0-9]+/g) || []).join(" ");
+const flats = new WeakMap(), flatOf = c => { let f = flats.get(c); if (f === undefined) flats.set(c, f = flat(c.text)); return f; };   // calculé une fois par passage
 const CHANGE_RE = /modifi|remplac|complet|supprim|abrog|annul|ajout|inser|revis|prorog|nouvelle redaction/;
 // Ce qu'un texte récent change dans un texte plus ancien, article par article
 function changes(oldId, newId){
@@ -640,10 +681,11 @@ function applyFamilies(found, limit){
     const d = IDX.docs.get(c.doc_id); if (!d) continue;
     const nums = new Set([...c.text.split("\n"), ...c.article.split(/ › | → /)].map(articleNum).filter(Boolean)), mod = []; let twin = false;
     for (const l of laterDocs(d)){
-      if ((all.get(l.id) || []).some(x => flat(x.text) === flat(c.text))){ const x = all.get(l.id).find(x => flat(x.text) === flat(c.text)); add({c:x, mod:[], also:d}); twin = true; break; }
+      const me = flatOf(c), same = (all.get(l.id) || []).find(x => flatOf(x) === me);
+      if (same){ add({c:same, mod:[], also:d}); twin = true; break; }
       const it = changes(d.id, l.id).items.filter(i => i.num && nums.has(i.num) && i.kind !== "absent"); if (!it.length) continue;
       mod.push({id:l.id, title:l.title, date:l.date, what: it.map(i => `article ${i.num} ${i.kind}`).join(", ")});
-      const start = flat(it[0].after).slice(0, 60), x = all.get(l.id).find(x => flat(x.text).includes(start)); if (x) add({c:x, mod:[]});
+      const start = flat(it[0].after).slice(0, 60), x = all.get(l.id).find(x => flatOf(x).includes(start)); if (x) add({c:x, mod:[]});
     }
     if (!twin) add({c, mod});
   }
@@ -713,7 +755,7 @@ async function loadAll(){
   const docs = await reqP(t.objectStore("docs").getAll());
   docs.forEach(d => IDX.docs.set(d.id, d));
   const chunks = await reqP(t.objectStore("chunks").getAll());
-  chunks.forEach(indexChunk); finishIndex();
+  chunks.forEach(indexChunk); finishIndex(); indexNotes();
 }
 async function sha1(buf){
   const h = await crypto.subtle.digest("SHA-1", buf);
@@ -2059,7 +2101,7 @@ async function importAnswers(files){
 }
 
 /* ------------------------------------------------------------ IA locale (WebLLM / WebGPU) */
-const AI = {lib:null, engine:null, loading:false, model:null, f16:false, list:[]};
+const AI = {lib:null, engine:null, loading:false, model:null, f16:false, list:[], ctx:4096};
 async function gpuInfo(){
   if (!("gpu" in navigator)) return {ok:false, msg:"WebGPU indisponible : mettez l'iPad à jour (iPadOS 26 ou plus) et utilisez Safari."};
   try{
@@ -2080,6 +2122,8 @@ async function fillModels(){
     const id = quant.map(q => `${base}-${q}-MLC`).find(x => available.includes(x));
     if (id) sel.insertAdjacentHTML("beforeend", `<option value="${esc(id)}">${esc(label)}</option>`);
   }
+  // les anciens petits modèles donnaient des réponses pauvres : le modèle conseillé est proposé une fois à leur place
+  if (pref.get("modelgen", 0) < 2){ pref.set("modelgen", 2); pref.set("model", null); }
   const saved = pref.get("model", null);
   if (saved && [...sel.options].some(o => o.value === saved)) sel.value = saved;
 }
@@ -2092,27 +2136,320 @@ async function loadAI(){
     const lib = await webllm();
     const cb = r => { $("#aibar").style.width = Math.round((r.progress || 0) * 100) + "%"; $("#aistatus").textContent = r.text || "Chargement…"; };
     if (AI.engine){ await AI.engine.unload(); AI.engine = null; }
-    AI.engine = await lib.CreateMLCEngine(id, {initProgressCallback: cb});
+    // mémoire de lecture doublée, pour que l'IA lise plus de passages à la fois ; 4 096 si l'appareil refuse
+    for (const ctx of [8192, 4096]){
+      try{ AI.engine = await lib.CreateMLCEngine(id, {initProgressCallback: cb}, {context_window_size: ctx}); AI.ctx = ctx; break; }
+      catch(e){ if (ctx === 4096) throw e; }
+    }
     AI.model = id; $("#aibar").style.width = "100%";
     $("#aistatus").innerHTML = `<span class="ok">IA prête</span> · ${esc($("#model").selectedOptions[0]?.textContent || id)}`;
   }catch(e){
     AI.engine = null;
     $("#aistatus").innerHTML = `<span class="err">Échec du chargement : ${esc(e.message || e)}. Essayez un modèle plus léger.</span>`;
   }
-  AI.loading = false; $("#loadai").disabled = false; setMode(mode);
+  AI.loading = false; $("#loadai").disabled = false; setMode(mode); drawStudy();
+  if (AI.engine && pref.get("study", false)) study();
 }
-const SYS = `Tu es l'assistant RH interne. Réponds en français, brièvement et simplement, UNIQUEMENT à partir des extraits d'accords fournis, notés [S1], [S2]…
-Règles : mets la référence entre crochets après chaque information, par exemple [S2]. N'invente aucun chiffre, aucune date, aucune condition. Si l'information n'est pas dans les extraits, dis-le. Le texte le plus ancien est le socle ; un texte plus récent le modifie ou le complète et prévaut sur les points qu'il change : donne alors la règle récente et signale l'ancienne.
-Format : commence par « En bref : » (1 à 3 phrases), puis au plus 5 puces de détail.`;
-async function aiAnswer(question, sources, onText){
-  const ctx = sources.map(s => `[S${s.n}] ${s.title}${s.date ? " (" + s.date + ")" : ""} — ${s.article} — p. ${s.page}${s.base ? ` — TEXTE PLUS RÉCENT, il prévaut sur ${s.base.title}` : ""}${s.mod?.length ? ` — TEXTE ANCIEN, modifié depuis par ${s.mod.map(m => m.title + " (" + m.date + ")").join(", ")}` : ""}\n${s.text.slice(0, 900)}`).join("\n\n");
-  const stream = await AI.engine.chat.completions.create({
-    stream:true, temperature:0.1, max_tokens:600,
-    messages:[{role:"system", content:SYS}, {role:"user", content:`Extraits des accords :\n\n${ctx}\n\n=====\nQuestion : ${question}`}],
+const p2d = (y, m, d) => `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+const today = () => { const t = new Date(); return p2d(t.getFullYear(), t.getMonth() + 1, t.getDate()); };
+const frDate = d => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d || ""); return m ? `${+m[3] === 1 ? "1er" : +m[3]} ${MOIS[m[2] - 1]} ${m[1]}` : "date inconnue"; };
+const docText = d => norm((byDoc().get(d.id) || []).map(c => c.text).join(" ")).replace(/\s+/g, " ");
+const DATE_RE = `(?:(\\d{1,2})(?:er)? (${MOIS.map(norm).join("|")}) (\\d{4})|(\\d{1,2})[/.](\\d{1,2})[/.](\\d{4}))`;
+const dateOf = x => x[1] ? p2d(x[3], MOIS.map(norm).indexOf(x[2]) + 1, x[1]) : p2d(x[6], x[5], x[4]);
+// Date d'effet annoncée par le texte, souvent différente de sa signature
+const effCache = new Map();
+function startOf(d){
+  const k = d.id + ":" + d.nchars; if (effCache.has(k)) return effCache.get(k);
+  const x = new RegExp(`(?:present|cet) (?:accord|avenant|protocole|texte|convention)[^.]{0,60}?(?:entre(?:ra)? en vigueur|s.applique(?:ra)?|prend(?:ra)? effet|est applicable)[^.\\d]{0,50}?(?:le|du|au) ${DATE_RE}`).exec(docText(d));
+  const v = x ? dateOf(x) : null; effCache.set(k, v); return v;
+}
+// Un accord à durée déterminée cesse de s'appliquer : échéance lue dans le texte, sinon null
+function endOf(d){
+  if (endCache.has(d.id)) return endCache.get(d.id);
+  const t = docText(d); let end = null;
+  for (const m of t.matchAll(/(?:present|cet) (?:accord|avenant|protocole|texte)[^.]{0,120}?duree determinee/g)){
+    const z = t.slice(m.index, m.index + m[0].length + 260);
+    const x = new RegExp(`(?:prend(?:ra)? fin|expire(?:ra)?|cesse(?:ra)?|jusqu.au|echeance|terme)\\D{0,70}?${DATE_RE}`).exec(z);
+    if (x) end = dateOf(x);
+    else { const y = /duree determinee de (\d+|un|deux|trois|quatre|cinq)\b[^.]{0,12}?\b(ans?|mois)\b/.exec(z), n = y && (+y[1] || {un:1, deux:2, trois:3, quatre:4, cinq:5}[y[1]]);
+      if (n && d.date){ const e = new Date(d.date); y[2] === "mois" ? e.setMonth(e.getMonth() + n) : e.setFullYear(e.getFullYear() + n); end = p2d(e.getFullYear(), e.getMonth() + 1, e.getDate()); } }
+  }
+  endCache.set(d.id, end); return end;
+}
+// Ce que l'OCR a mal lu dans un passage : pages, fiabilité et lignes douteuses
+function badReading(docId, page, page2, text){
+  const d = IDX.docs.get(docId), out = []; if (!d?.ocr && !d?.sus?.length) return out;
+  const body = flat(text);
+  for (let n = page; n <= Math.max(page, page2 || page); n++){
+    const o = d.ocr?.[n], odd = d.sus?.includes(n); if (!o && !odd) continue;
+    if (!o){ out.push({page:n, lines:[], lost:0, odd}); continue; }
+    const ls = (o.l || []).filter(l => isTarget(l) || l.t === UNREADABLE), here = ls.filter(l => l.c >= 50 && flat(l.t).length > 3 && body.includes(flat(l.t))), lost = ls.filter(l => l.c < 50).length;
+    if (here.length || lost || odd || (o.c < HARD && !o.fixed)) out.push({page:n, odd, conf:o.c, lines:here.map(l => l.t), lost});
+  }
+  return out;
+}
+function toSources(found, queries){
+  const stems = [...new Set(queries.flatMap(tokens))], all = byDoc();
+  return found.map(({c, mod, also, text, page2}, i) => {
+    const d = IDX.docs.get(c.doc_id) || {}, base = isAmendment(d) ? IDX.docs.get(families().roots.get(d.id)) : null, body = text || c.text;
+    const next = all.get(c.doc_id)?.[c.seq + 1], last = page2 || Math.max(c.page, next?.article === c.article ? next.page : c.page);
+    return {mod:mod || [], base: base && {id:base.id, title:base.title, date:base.date}, also: also && fmtDate(also.date), n:i + 1, doc_id:c.doc_id, title:d.title, date:d.date,
+      article:c.article, page:c.page, text:body, end:endOf(d), start:startOf(d), bad:badReading(c.doc_id, c.page, last, body), snippet:snippet(body, stems)};
   });
-  let text = "";
-  for await (const ch of stream){ text += ch.choices?.[0]?.delta?.content || ""; onText(text.replace(/<think>[\s\S]*?(<\/think>|$)/g, "")); }
-  return text.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+}
+
+/* Recherche approfondie : plusieurs angles, fiches de l'IA, article entier, et pour chaque avenant l'article d'origine */
+function research(queries, budget){
+  const score = new Map(), add = (id, v) => score.set(id, (score.get(id) || 0) + v), top = new Map();
+  if (NOTES.stale) indexNotes();
+  queries.forEach((q, i) => {
+    const r = rank(IDX, [q]).slice(0, 40), w = i === 0 ? 2.5 : 1;
+    r.forEach(([id, v], k) => { if (v > r[0][1] * .3){ add(id, w / (8 + k)); if (i === 0) top.set(id, v); } });
+    rank(NOTES, [q]).slice(0, 6).forEach(([key], k) => {   // la fiche mène au passage du texte, seul cité
+      const {ids} = NOTES.chunks.get(key), best = r.find(([id]) => ids.has(id)); if (best) add(best[0], w * .8 / (8 + k)); });
+  });
+  const order = [...score].sort((a, b) => b[1] - a[1]), all = byDoc(), per = new Map(), picks = [];
+  for (const [id, v] of order){
+    if (v < order[0][1] * .22 || picks.length >= 16) break;
+    const c = IDX.chunks.get(id), n = per.get(c.doc_id) || 0; if (n >= 6) continue;
+    per.set(c.doc_id, n + 1); picks.push(c);
+  }
+  const wide = [], push = x => { if (x && !wide.includes(x)) wide.push(x); };
+  picks.forEach((c, i) => {
+    push(c); if (i > 5) return;
+    const list = all.get(c.doc_id), near = [list[c.seq - 1], list[c.seq + 1]].filter(x => x && x.article === c.article); near.forEach(push);
+    const d = IDX.docs.get(c.doc_id);
+    if (isAmendment(d)){   // un avenant ne se comprend qu'avec l'article qu'il modifie
+      const root = families().roots.get(d.id);
+      for (const it of changes(root, d.id).items.filter(x => x.before && x.after && flatOf(c).includes(flat(x.after).slice(0, 60))).slice(0, 3))
+        push(all.get(root)?.find(x => flatOf(x).includes(flat(it.before).slice(0, 60))));
+    }
+  });
+  // l'ordre de pertinence décide de ce qui tient dans la mémoire de l'IA
+  const kept = []; let size = 0;
+  for (const x of applyFamilies(wide, 30)){ const n = x.c.text.length + 220; if (size + n > budget){ if (kept.length > 3) continue; } kept.push(x); size += n; }
+  // puis lecture dans l'ordre logique : famille par famille, du socle au dernier avenant, passages voisins recollés
+  const fam = d => families().roots.get(d), rankOf = new Map(); kept.forEach((x, i) => { const f = fam(x.c.doc_id); if (!rankOf.has(f)) rankOf.set(f, i); });
+  const gone = c => { const e = endOf(IDX.docs.get(c.doc_id)); return +!!(e && e < today()); };   // les textes expirés en dernier
+  kept.sort((a, b) => gone(a.c) - gone(b.c) || rankOf.get(fam(a.c.doc_id)) - rankOf.get(fam(b.c.doc_id)) || (IDX.docs.get(a.c.doc_id).date || "").localeCompare(IDX.docs.get(b.c.doc_id).date || "") || a.c.doc_id - b.c.doc_id || a.c.seq - b.c.seq);
+  const out = [];
+  for (const x of kept){
+    const l = out[out.length - 1];
+    if (l && l.c.doc_id === x.c.doc_id && l.c.article === x.c.article && l.seq + 1 === x.c.seq){
+      l.parts.push(x.c); l.seq = x.c.seq; l.page2 = x.c.page; l.text = joinChunks(l.parts).map(y => y[0]).join("\n"); l.mod = [...l.mod, ...x.mod.filter(m => !l.mod.some(o => o.id === m.id))];
+    } else out.push({...x, mod:[...x.mod], parts:[x.c], seq:x.c.seq, text:x.c.text, page2:x.c.page});
+  }
+  return out;
+}
+
+const thinkOff = () => /^Qwen3/.test(AI.model || "") ? {extra_body:{enable_thinking:false}} : {};
+const noThink = t => t.replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim();
+const tooLong = e => /context window|ContextWindow/i.test(`${e?.name} ${e?.message || e}`);
+async function complete(messages, max_tokens, temperature = .1){
+  const r = await AI.engine.chat.completions.create({messages, max_tokens, temperature, ...thinkOff()});
+  return noThink(r.choices?.[0]?.message?.content || "");
+}
+
+const PLAN = `Tu prépares une recherche dans les accords collectifs d'une compagnie aérienne (conventions, accords, avenants).
+Donne 4 recherches courtes de 3 à 7 mots, une par ligne, sans numéro ni commentaire, avec les mots qu'emploierait un juriste dans le texte d'un accord. Varie les angles : la règle elle-même, ses conditions, ses exceptions ou cas particuliers, sa contrepartie (paie, repos, délai). Si la question renvoie à la précédente, écris le sujet en toutes lettres.`;
+async function planQueries(question, prev){
+  const t = await complete([{role:"system", content:PLAN}, {role:"user", content:`${prev ? `Question précédente : ${prev.q.slice(0, 300)}\n` : ""}Question : ${question}`}], 110, .2);
+  return t.split("\n").map(l => l.replace(/^[\s\d.)•*-]+/, "").replace(/["«»*]/g, "").trim()).filter(l => l.length > 5 && l.length < 120).slice(0, 4);
+}
+
+const ROLE = `Tu es l'expert RH d'une compagnie aérienne. Tu connais ses accords collectifs et tu expliques leurs règles à un pilote qui n'est pas juriste : avec précision, pédagogie et des phrases complètes. Tu t'adresses directement à lui : écris « vous », jamais « le pilote ».
+Règles absolues :
+- Tu t'appuies uniquement sur les extraits [S1], [S2]… fournis. Après chaque règle ou chiffre, mets sa référence, par exemple [S2]. Tu n'inventes aucun chiffre, date ou condition, et tu n'ajoutes aucune conséquence, aucun usage ni aucun total que les extraits n'écrivent pas.
+- Recopie exactement les chiffres, unités, délais, seuils et publics visés. Distingue toujours les catégories (long-courrier et moyen-courrier, temps plein et temps partiel, cadre et non-cadre…).
+- Hiérarchie : un avenant prévaut sur le texte plus ancien, mais seulement pour ce qu'il modifie ; le reste du texte d'origine continue de s'appliquer. Donne comme règle actuelle celle de l'avenant le plus récent. Un extrait marqué ÉCHÉANCE DÉPASSÉE n'est plus applicable en principe : dis-le.
+- Écarte les extraits sans rapport avec la question, sans les mentionner. Si la réponse n'est pas dans les extraits, dis-le franchement.`;
+const BADRULE = `\n- Un extrait marqué MAL TRANSCRIT vient d'un scan mal lu : ne devine jamais un mot ou un chiffre illisible. Si ta réponse s'appuie sur une ligne entourée de [MAL TRANSCRIT PAR L'OCR : …], écris clairement que ce passage est mal transcrit à cause de l'OCR et qu'il faut le vérifier sur la page.`;
+function answerFormat(sources){
+  const changed = sources.some(s => s.mod.length || s.base);
+  return `Rédige une réponse complète et développée en français, en Markdown, avec ces parties, dans cet ordre :
+## Analyse
+Ton brouillon, sans phrase longue. Pour chaque règle utile à la question, une ligne : la règle du texte de base, puis chaque avenant qui la modifie dans l'ordre des dates, puis « EN VIGUEUR : » avec la règle actuelle pour CHAQUE catégorie de pilotes citée (long-courrier, moyen-courrier…). Les parties suivantes n'utilisent que les règles EN VIGUEUR.
+## La règle expliquée
+Explique pas à pas, en 120 à 250 mots : le principe, qui est concerné, les conditions, la contrepartie, puis les exceptions si les extraits en prévoient. Définis les termes techniques quand les extraits les définissent.
+## Tableau récapitulatif
+Un tableau Markdown | Situation | Règle actuelle | Référence |, une ligne par cas utile à la question. Recopie la condition exacte de chaque cas : ne transpose jamais la condition d'une catégorie à une autre.
+${changed ? `## Ce que les avenants ont changé
+Seulement si un avenant modifie une règle liée à la question ; sinon, n'écris pas cette partie.
+Un tableau Markdown | Point | Avant | Maintenant | Depuis | Référence |, uniquement pour les points liés à la question. « Avant » est la règle qui s'appliquait juste avant ce changement, donc celle de l'avenant précédent s'il y en a un. « Depuis » est la date d'entrée en vigueur. Une ligne par changement réel, du plus ancien au plus récent ; n'y mets pas ce qui est resté identique. Termine par une phrase sur l'effet concret pour vous, pilote.
+` : ""}## Exemple concret
+Un seul cas simple, en 2 à 4 phrases, qui applique une règle EN VIGUEUR avec les chiffres des extraits et le calcul s'il y en a un. N'invente aucun chiffre supplémentaire.
+## Démarche
+Seulement si les extraits prévoient une demande à faire, un recours ou un délai à respecter : une liste numérotée d'étapes. Sinon, n'écris pas cette partie.
+## À vérifier
+En 1 à 3 puces, les points utiles que les extraits ne précisent pas${sources.some(s => s.bad.length) ? ", et les passages mal transcrits" : ""}.
+## En bref
+Pour finir, la réponse directe à la question en 2 ou 3 phrases, avec les règles EN VIGUEUR, leurs chiffres pour chaque catégorie et leurs références, sans rien ajouter à ce qui précède.`;
+}
+const expired = s => !!s.end && s.end < today(), future = s => !!s.start && s.start > today();
+// Rappel placé juste avant la question : un petit modèle oublie vite un avertissement lu plus haut
+function validity(sources){
+  const ref = l => l.map(s => `[S${s.n}]`).join(" "), old = sources.filter(expired), next = sources.filter(future);
+  return (old.length ? `\nATTENTION : ${ref(old)} viennent d'un texte EXPIRÉ (fin le ${[...new Set(old.map(s => frDate(s.end)))].join(", ")}). Ne présente jamais leur contenu comme la règle actuelle : donne d'abord la règle des autres extraits, puis dis que ce texte prévoyait autre chose mais qu'il a pris fin, sauf prorogation à vérifier. Écris-le aussi dans « En bref ».` : "")
+    + (next.length ? `\nATTENTION : ${ref(next)} ne s'appliquent pas encore (à partir du ${[...new Set(next.map(s => frDate(s.start)))].join(", ")}). Donne la règle d'aujourd'hui, puis celle qui viendra.` : "");
+}
+const cardOf = d => (d.card?.parts || []).map(p => p.text).join("\n");
+function sourceText(sources){
+  let doc = 0;
+  const newer = m => { const nums = m.what.match(/\d+(?:\.\d+)*/g) || [], n = sources.filter(x => x.doc_id === m.id && nums.some(k => new RegExp(`article ${k.replace(".", "\\.")}(?!\\d)`, "i").test(x.text))).map(x => `[S${x.n}]`); return n.length ? `, nouvelle règle en ${n.join(" ")}` : ""; };
+  return sources.map(s => {
+    const d = IDX.docs.get(s.doc_id) || {}; let head = "";
+    if (doc !== s.doc_id){ doc = s.doc_id;
+      const o = /Objet\s*:\s*([^\n]+)/i.exec(cardOf(d))?.[1];
+      const eff = startOf(d);
+      head = `### ${s.title} (${s.date ? "signé le " : ""}${frDate(s.date)}${eff ? `, en vigueur à partir du ${frDate(eff)}` : ""})${s.base ? `\nAVENANT ou texte plus récent, modifie : ${s.base.title} (${frDate(s.base.date)})` : ""}${s.end ? (s.end < today() ? `\nÉCHÉANCE DÉPASSÉE : durée déterminée, fin le ${frDate(s.end)}` : `\nDurée déterminée, fin le ${frDate(s.end)}`) : ""}${o ? `\nObjet : ${o.slice(0, 300)}` : ""}\n`;
+    }
+    const lines = new Set(s.bad.flatMap(b => b.lines.map(flat)));
+    const text = lines.size ? s.text.split("\n").map(l => lines.has(flat(l)) ? `[MAL TRANSCRIT PAR L'OCR : « ${l} »]` : l).join("\n") : s.text;
+    return `${head}[S${s.n}] ${s.article}, page ${s.page}${expired(s) ? `\nEXPIRÉ depuis le ${frDate(s.end)}` : ""}${future(s) ? `\nPAS ENCORE EN VIGUEUR avant le ${frDate(s.start)}` : ""}${s.mod.length ? `\nTEXTE ANCIEN, en partie remplacé par ${s.mod.map(m => `${m.title} du ${frDate(m.date)} (${m.what}${newer(m)})`).join(" ; ")}` : ""}${s.bad.length ? "\nMAL TRANSCRIT : extrait issu d'un scan en partie mal lu" : ""}\n${text}`;
+  }).join("\n\n");
+}
+
+async function expertAnswer(question, prev, wait, onText){
+  wait("Recherche dans les accords…");
+  let plan = []; try{ plan = await planQueries(question, prev); }catch(e){ console.warn(e); }
+  if (AI.stop) return {content:"Réponse arrêtée.", sources:[]};
+  const queries = [...expandQuery(question), ...plan]; if (prev && !plan.length) queries.push(prev.q.slice(0, 200) + " " + question);
+  // environ 3 caractères par jeton ; le reste de la mémoire sert aux consignes et à la réponse
+  const answer = AI.ctx > 4096 ? 2300 : 1200; let budget = (AI.ctx - answer - 1150) * 3;
+  for (let turn = 0; ; turn++){
+    const sources = toSources(research(queries, budget), queries);
+    if (!sources.length) return {content:"Aucun passage des accords ne répond à cette question. Essayez avec d'autres mots, par exemple ceux employés dans le texte de l'accord.", sources:[], seen:0};
+    const nd = new Set(sources.map(s => s.doc_id)).size;
+    wait(`Lecture de ${sources.length} passages dans ${nd} texte(s), puis rédaction…`);
+    let text = "", reason = "";
+    try{
+      const stream = await AI.engine.chat.completions.create({stream:true, temperature:.1, top_p:.9, max_tokens:answer, ...thinkOff(), messages:[
+        {role:"system", content:ROLE + (sources.some(s => s.bad.length) ? BADRULE : "")},
+        {role:"user", content:`${sourceText(sources)}\n\n=====\n${prev ? `Question précédente : ${prev.q.slice(0, 300)}\nRéponse donnée : ${prev.a.replace(/\[S[^\]]*\]/g, "").replace(/^## .*$/gm, "").trim().slice(0, 500)}\n\n` : ""}Question du pilote : ${question}\n${validity(sources)}\n\n${answerFormat(sources)}`}]});
+      for await (const ch of stream){ const c = ch.choices?.[0]; text += c?.delta?.content || ""; reason = c?.finish_reason || reason; const t = noThink(text).replace(/^\s*##\s*Analyse[\s\S]*?(?=^## |$(?![\s\S]))/m, "").trim(); if (t) onText(t); }
+    }catch(e){ if (tooLong(e) && turn < 3){ budget *= .7; continue; } throw e; }
+    return checkAnswer(noThink(text), sources, question, AI.stop ? "Réponse arrêtée avant la fin." : reason === "length" ? "Réponse coupée car trop longue : posez une question plus ciblée pour la suite." : "");
+  }
+}
+const WORDNUM = {un:1, une:1, deux:2, trois:3, quatre:4, cinq:5, six:6, sept:7, huit:8, neuf:9, dix:10, onze:11, douze:12, quinze:15, vingt:20, trente:30, cent:100};
+const numbersIn = t => { const s = norm(t).replace(/(\d)[\s  ](?=\d{3}\b)/g, "$1"), out = new Set((s.match(/\d+(?:[.,]\d+)?/g) || []).map(x => String(+x.replace(",", "."))));
+  for (const w of s.match(/[a-z]+/g) || []) if (WORDNUM[w]) out.add(String(WORDNUM[w])); return out; };
+// Contrôle de la réponse par le code, pas par l'IA : références inexistantes, chiffres introuvables, scans douteux, textes manquants
+function checkAnswer(text, sources, question, note){
+  const ok = new Set(sources.map(s => s.n)), part = text.split(/^(?=##\s)/m), brief = part.findIndex(x => /^##\s*En bref/i.test(x));
+  if (brief > 0) part.unshift(part.splice(brief, 1)[0].trimEnd() + "\n");
+  const an = part.findIndex(x => /^##\s*Analyse/i.test(x)), analysis = an >= 0 && part.length > 1 ? part.splice(an, 1)[0].replace(/^.*\n/, "").trim() : "";   // rédigé en dernier pour être fidèle au reste, affiché en premier
+  text = part.filter(x => !/^##\s*D[ée]marche/i.test(x) || /^\s*\d+[.)]\s/m.test(x))
+    .filter(x => !/^##\s*Ce que les avenants/i.test(x) || /^\s*\|.*\bS\d+/m.test(x)).join("");
+  text = text.split("\n").filter(l => { const c = l.split("|").map(flat); return c.length < 6 || !c[2] || c[2] !== c[3]; }).join("\n");   // « avant » égal à « maintenant » : rien n'a changé
+  text = text.replace(/\[(S\d+)\s*[,:–-]\s*(?!S?\d)[^\]]{1,80}\]/g, "[$1]").replace(/\[((?:S?\d+\s*(?:[,;]|et)?\s*)+)\]/g, (m, x) => { const n = (x.match(/\d+/g) || []).map(Number).filter(v => ok.has(v)); return n.length ? `[${n.map(v => "S" + v).join(", ")}]` : ""; });
+  const cited = new Set((text.match(/\bS(\d+)\b/g) || []).map(x => +x.slice(1))), used = cited.size ? sources.filter(s => cited.has(s.n)) : sources;
+  const have = numbersIn(used.map(s => `${s.title} ${s.date} ${s.article} ${s.page} ${s.text} ${s.mod.map(m => m.date + " " + m.title)} ${s.end || ""} ${(s.date + " " + (s.end || "") + " " + (startOf(IDX.docs.get(s.doc_id)) || "")).replace(/-0?/g, " ")}`).join(" ") + " " + question);
+  const unknown = [...new Set((text.replace(/\[[^\]]*\]/g, " ").replace(/^\s*\d+[.)]\s/gm, " ").replace(/(\d)[\s  ](?=\d{3}\b)/g, "$1").match(/\d+(?:[.,]\d+)?/g) || []))].filter(x => !have.has(String(+x.replace(",", "."))));
+  // frise : tous les textes des familles citées, et ce que chacun change aux articles cités
+  const f = families(), lines = [];
+  for (const r of new Set(used.map(s => f.roots.get(s.doc_id)))){
+    const kids = f.kids.get(r) || []; if (!kids.length) continue;
+    lines.push([IDX.docs.get(r), ...kids].map(d => ({id:d.id, title:d.title, date:d.date, start:startOf(d), end:endOf(d), cited:used.some(s => s.doc_id === d.id),
+      what: d.id === r ? "Texte de base" : changes(r, d.id).items.filter(i => i.num && i.kind !== "absent").slice(0, 8).map(i => `art. ${i.num} ${i.kind}`).join(", ") || f.why(d.id)})));
+  }
+  const missing = [...new Map(lines.flat().map(x => x.id).concat(used.map(s => s.doc_id)).map(id => [id, IDX.docs.get(id)])).values()].filter(d => d?.toRead?.length).map(d => ({id:d.id, title:d.title, n:d.toRead.length, page:d.toRead[0]}));
+  return {content:text + (note ? `\n\n*${note}*` : ""), sources:used, analysis, seen:sources.length, seenDocs:new Set(sources.map(s => s.doc_id)).size, unknown, lines, missing};
+}
+const markOdd = (html, odd) => odd?.length ? html.split(/(<button.*?<\/button>|<[^>]*>)/).map((x, i) => i % 2 ? x : x.replace(/\d+(?:[.,]\d+)?/g, n => odd.includes(n) ? `<mark class="odd">${n}</mark>` : n)).join("") : html;
+function readingAlerts(h){
+  if (h.mode !== "ia") return ""; let x = "";
+  const bad = (h.sources || []).flatMap(s => (s.bad || []).map(b => ({...b, s})));
+  if (bad.length) x += `<div class="ocrwarn"><b>⚠ Passages mal transcrits par la lecture du scan (OCR)</b><div>La réponse s'appuie sur des pages mal lues. Vérifiez-les avant de vous y fier.</div><ul>${bad.slice(0, 8).map(b =>
+    `<li><span class="n">S${b.s.n}</span> ${esc(b.s.title)}, p. ${b.page} : ${b.odd ? "texte incompréhensible par endroits" : `fiabilité ${b.conf} %`}${b.lost ? `, ${b.lost} ligne(s) illisible(s) sur la page` : ""}${b.lines.length ? `<br><span class="q">« ${esc(b.lines[0].slice(0, 140))} »</span>` : ""}
+    <button class="link" data-see="${b.s.doc_id}:${b.page}">Voir la page</button> · <button class="link" data-repair="${b.s.doc_id}:${b.page}">Corriger</button></li>`).join("")}</ul>${bad.length > 8 ? `<div>… et ${bad.length - 8} autre(s) page(s).</div>` : ""}</div>`;
+  const seen = new Map((h.sources || []).filter(s => expired(s) || future(s)).map(s => [s.doc_id, s]));
+  if (seen.size) x += `<div class="ocrwarn"><b>⚠ Texte${seen.size > 1 ? "s" : ""} à la validité limitée</b><ul>${[...seen.values()].map(s => `<li>${esc(s.title)} : ${expired(s) ? `conclu pour une durée déterminée, échéance dépassée le ${fmtDate(s.end)}. Ses règles ne s'appliquent plus, sauf prorogation.` : `en vigueur à partir du ${fmtDate(s.start)} seulement.`}</li>`).join("")}</ul></div>`;
+  if (h.missing?.length) x += `<div class="ocrwarn"><b>⚠ Pages pas encore lues</b><ul>${h.missing.map(m => `<li>${esc(m.title)} : ${m.n} page(s) sans texte. Une règle peut y figurer. <button class="link" data-see="${m.id}:${m.page}">Voir</button></li>`).join("")}</ul></div>`;
+  return x;
+}
+function extras(h){
+  if (h.mode !== "ia") return ""; let x = "";
+  if (h.unknown?.length) x += `<div class="note"><mark class="odd">Chiffres surlignés</mark> : absents tels quels des textes cités. C'est un calcul de l'IA ou une erreur, à contrôler (${esc(h.unknown.slice(0, 10).join(" ; "))}).</div>`;
+  for (const l of h.lines || []) x += `<div class="frise"><div class="ft">Du texte de base au dernier avenant</div><ol>${l.map((d, i) => `<li class="${d.cited ? "on" : ""}"><button class="link" data-see="${d.id}:1">${esc(d.title)}</button>
+    <div class="m">${esc(fmtDate(d.date) || "sans date")}${d.start && d.start !== d.date ? ` · en vigueur le ${fmtDate(d.start)}` : ""}${i === l.length - 1 ? " · <b>texte le plus récent</b>" : ""}${d.end ? ` · ${d.end < today() ? "échéance dépassée" : "échéance"} (${fmtDate(d.end)})` : ""}</div><div>${esc(d.what)}</div>${i ? `<button class="link" data-cmp="${l[0].id}:${d.id}">Voir ce qui change</button>` : ""}</li>`).join("")}</ol></div>`;
+  if (h.seen) x += `<div class="note">${h.seen} passage(s) lu(s) dans ${h.seenDocs} texte(s).</div>`;
+  if (h.analysis) x += `<details class="refs"><summary>Comment l'IA a comparé les textes</summary>${md(h.analysis)}</details>`;
+  return x;
+}
+
+/* ------------------------------------------------------------ étude des accords : l'IA lit tous les textes et rédige une fiche par accord
+   Reprise possible à tout moment ; un morceau n'est relu que si son texte a changé. */
+const STUDY = {running:false, stop:false, hold:false, t:0, n:0}, STUDYV = 1, PART = 9000;
+const hash = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33 ^ s.charCodeAt(i)) >>> 0; return h.toString(36) + s.length.toString(36); };
+function studyParts(d){
+  const out = []; let cur = null;
+  for (const c of byDoc().get(d.id) || []){
+    if (!cur || cur.size + c.text.length > PART) out.push(cur = {size:0, chunks:[]});
+    cur.chunks.push(c); cur.size += c.text.length;
+  }
+  return out.map(p => ({...p, h: STUDYV + hash(p.chunks.map(c => c.text).join("\n"))}));
+}
+const studyLeft = d => { const have = new Set((d.card?.parts || []).map(p => p.h)); return studyParts(d).filter(p => !have.has(p.h)); };
+function indexNotes(){
+  NOTES.chunks.clear(); NOTES.postings.clear(); NOTES.len.clear(); NOTES.stale = false; let s = 0;
+  for (const d of IDX.docs.values()) if (d.card?.parts?.length) for (const p of studyParts(d)){
+    const c = d.card.parts.find(x => x.h === p.h); if (!c) continue;
+    const key = d.id + ":" + p.h; NOTES.chunks.set(key, {ids:new Set(p.chunks.map(x => x.id))}); addPostings(NOTES, key, tokens(c.text)); s += NOTES.len.get(key);
+  }
+  NOTES.avg = NOTES.len.size ? s / NOTES.len.size : 1;
+}
+const CARD = `Tu es juriste en droit social dans une compagnie aérienne. Tu lis un accord collectif et tu en rédiges la fiche, en français, uniquement d'après le texte fourni. N'invente rien. Recopie les chiffres exactement.
+Format, sans autre commentaire :
+Objet : une phrase.
+Public : qui est concerné.
+Règles : de 4 à 10 lignes commençant par « - », une règle précise par ligne avec ses chiffres et son article.
+Mots courants : 8 à 12 mots ou expressions qu'un pilote emploierait pour chercher ces règles.`;
+const CARD_AV = `\nCe texte est un avenant. Ajoute après « Public » :
+Portée : pour chaque article modifié, une ligne « - » avec l'ancienne règle, la nouvelle, la date d'effet, qui y gagne ou y perd, et la raison donnée en préambule si elle existe.`;
+async function studyPart(d, p){
+  const root = families().roots.get(d.id), av = root !== d.id; let old = "";
+  const text = joinChunks(p.chunks).map(x => x[0]).join("\n");
+  if (av) old = changes(root, d.id).items.filter(i => i.before && i.after && flat(text).includes(flat(i.after).slice(0, 60))).slice(0, 5).map(i => {   // la version en vigueur juste avant : celle du dernier avenant plus ancien, sinon le texte de base
+    const prev = (families().kids.get(root) || []).filter(k => k.id !== d.id && (k.date || "") < (d.date || "")).map(k => [k, changes(root, k.id).items.find(x => x.num === i.num && x.after)]).filter(x => x[1]).pop();
+    return i.before.slice(0, 900) + (prev ? `\nPuis modifié par ${prev[0].title} (${frDate(prev[0].date)}) :\n${prev[1].after.slice(0, 600)}` : ""); }).join("\n\n").slice(0, 4000);
+  const pages = [...new Set(p.chunks.map(c => c.page))], bad = pages.some(n => { const o = d.ocr?.[n]; return d.sus?.includes(n) || (o && ((o.c < HARD && !o.fixed) || (o.l || []).some(l => isTarget(l) || l.t === UNREADABLE))); });
+  const ask = n => complete([{role:"system", content:CARD + (av ? CARD_AV : "")}, {role:"user", content:`${d.title} (${frDate(d.date)})${bad ? "\nAttention : scan en partie mal transcrit. Ne devine pas les mots illisibles ; ajoute une ligne « Mal transcrit : » avec les articles concernés." : ""}${old ? `\n\nANCIENS ARTICLES, avant modification :\n${old.slice(0, n / 2)}` : ""}\n\nTEXTE À LIRE :\n${text.slice(0, n)}`}], 700);
+  for (let n = AI.ctx > 4096 ? 14000 : 7500; ; n *= .7){ try{ return {text: await ask(n), bad}; }catch(e){ if (!tooLong(e) || n < 2000) throw e; } }
+}
+async function study(){
+  if (STUDY.running || !AI.engine) return;
+  Object.assign(STUDY, {running:true, stop:false, t:0, n:0, err:""}); drawStudy();
+  const rest = () => [...IDX.docs.values()].sort((a, b) => (b.date || "").localeCompare(a.date || "")).filter(d => !STUDY.skip?.has(d.id) && studyLeft(d).length); STUDY.skip = new Set();
+  try{
+    for (let d; !STUDY.stop && (d = rest()[0]);){
+      while (!STUDY.stop && (busy || STUDY.hold || OCR.running || XC.busy)) await new Promise(r => setTimeout(r, 400));
+      if (STUDY.stop) break;
+      const p = studyLeft(d)[0], t0 = Date.now(); STUDY.now = d.title; drawStudy();
+      let r; try{ STUDY.job = studyPart(d, p); r = await STUDY.job; }catch(e){ console.warn(e); STUDY.skip.add(d.id); STUDY.err = `${d.title} : ${e.message || e}`; if (STUDY.skip.size > 3) break; continue; } finally{ STUDY.job = null; }
+      if (STUDY.stop || STUDY.hold || busy) continue;   // interrompue par une question : ce morceau sera repris
+      const cur = IDX.docs.get(d.id); if (!cur) continue;
+      const parts = studyParts(cur), keep = new Map((cur.card?.parts || []).map(x => [x.h, x])); keep.set(p.h, {h:p.h, text:r.text, bad:r.bad, from:p.chunks[0].page, to:p.chunks[p.chunks.length - 1].page});
+      await putDoc({...cur, card:{by:AI.model, parts:parts.map(x => keep.get(x.h)).filter(Boolean)}});
+      NOTES.stale = true; STUDY.t += Date.now() - t0; STUDY.n++;
+    }
+  }finally{ STUDY.running = false; if (NOTES.stale) indexNotes(); drawDocs(); }
+}
+async function holdStudy(){ STUDY.hold = true; if (STUDY.job){ AI.engine.interruptGenerate(); try{ await STUDY.job; }catch(e){} } }
+function releaseStudy(){ STUDY.hold = false; }
+function drawStudy(){
+  const docs = [...IDX.docs.values()], tot = docs.reduce((a, d) => a + studyParts(d).length, 0), left = docs.reduce((a, d) => a + studyLeft(d).length, 0), full = docs.filter(d => d.card && !studyLeft(d).length).length;
+  $("#studybox").hidden = !tot || !("gpu" in navigator); $("#studybarbox").hidden = $("#studystop").hidden = !STUDY.running; $("#studygo").hidden = STUDY.running || !left;
+  $("#studybar").style.width = Math.round((tot - left) / (tot || 1) * 100) + "%";
+  const min = STUDY.n > 1 ? Math.ceil(STUDY.t / STUDY.n * left / 6e4) : 0, time = min ? `, encore ${min > 90 ? Math.round(min / 60) + " h" : min + " min"} environ` : "";
+  $("#studymsg").textContent = STUDY.running ? `L'IA lit « ${STUDY.now || "…"} » : ${full} accord(s) étudiés sur ${docs.length}${time}. Gardez l'appli ouverte ; la lecture reprend où elle s'est arrêtée.`
+    : (STUDY.err ? `Dernier problème : ${STUDY.err}. ` : "") + (left ? `${full} accord(s) étudiés par l'IA sur ${docs.length}. Elle lit chaque texte en entier, rédige sa fiche et compare chaque avenant au texte qu'il modifie. Ses réponses s'appuient ensuite sur ces fiches pour mieux chercher.` : `✓ L'IA a étudié les ${docs.length} accord(s).`);
+}
+function openCard(id){
+  const d = IDX.docs.get(id); if (!d) return;
+  $("#sh-t").textContent = `Fiche : ${d.title}`; $("#sh-m").textContent = "Rédigée par l'IA pour orienter ses recherches. Seul le texte de l'accord fait foi."; $("#sh-a").innerHTML = `<button class="btn" id="opendoc">Ouvrir le document</button>`;
+  $("#sh-b").style.whiteSpace = "normal"; $("#sh-b").innerHTML = `<div class="ans">${d.card.parts.map(p => `<h3>${p.to > p.from ? `Pages ${p.from} à ${p.to}` : `Page ${p.from}`}</h3>${p.bad ? `<div class="ocrwarn">⚠ Certains passages de ces pages sont mal transcrits par la lecture du scan (OCR) : à vérifier sur l'original.</div>` : ""}${md(p.text.replace(/^(Objet|Public|Portée|Règles|Mots courants|Mal transcrit)\s*:/gm, "**$1 :**"))}`).join("")}</div>`;
+  $("#opendoc").onclick = () => openDoc(id, 1); openSheet();
 }
 
 /* ------------------------------------------------------------ rendu */
@@ -2121,13 +2458,23 @@ function inline(s){
   return s.replace(/\[((?:S\d+\s*[,;]?\s*)+)\]/g, (m, inner) => inner.match(/S\d+/g).map(x => `<button class="cite" data-n="${x.slice(1)}">${x}</button>`).join(""));
 }
 function md(text){
-  let html = "", list = null; const close = () => { if (list){ html += `</${list}>`; list = null; } };
-  for (const raw of String(text).split(/\r?\n/)){
-    const l = raw.trimEnd(); let m;
-    if (!l.trim()){ close(); continue; }
-    if ((m = l.match(/^#{1,4}\s+(.*)/))){ close(); html += `<h3>${inline(m[1])}</h3>`; continue; }
-    if ((m = l.match(/^\s*[-*•]\s+(.*)/))){ if (list !== "ul"){ close(); html += "<ul>"; list = "ul"; } html += `<li>${inline(m[1])}</li>`; continue; }
-    if ((m = l.match(/^\s*\d+[.)]\s+(.*)/))){ if (list !== "ol"){ close(); html += "<ol>"; list = "ol"; } html += `<li>${inline(m[1])}</li>`; continue; }
+  let html = "", list = null, flow = false; const close = () => { if (list){ html += `</${list}>`; list = null; } };
+  const cells = l => l.trim().replace(/^\||\|$/g, "").split("|").map(c => c.trim()), rows = String(text).split(/\r?\n/);
+  for (let i = 0; i < rows.length; i++){
+    const l = rows[i].trimEnd(); let m;
+    if (!l.trim()){ if (list && rows.slice(i + 1).find(x => x.trim())?.match(list === "ol" ? /^\s*\d+[.)]\s/ : /^\s*[-*•]\s/)) continue; close(); continue; }
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)){ close(); continue; }
+    if (/^\s*\|/.test(l)){   // tableau : en-tête, ligne de tirets facultative, puis lignes
+      close(); const t = []; while (i < rows.length && /^\s*\|/.test(rows[i])) t.push(rows[i++]); i--;
+      const [head, ...body] = t.filter(r => !/^[\s|:–-]+$/.test(r)).map(cells); if (!head) continue;
+      html += `<div class="tw"><table><thead><tr>${head.map(c => `<th>${inline(c)}</th>`).join("")}</tr></thead><tbody>${body.map(r => `<tr>${head.map((h, k) => `<td data-h="${esc(h)}">${inline(r[k] || "").replace(/&lt;br\s*\/?&gt;/g, "<br>")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`; continue;
+    }
+    if ((m = l.match(/^(#{1,5})\s+(.*)/))){ close(); const t = m[2].replace(/\*\*|:\s*$/g, ""); flow = /^(d[ée]marche|[ée]tapes)/i.test(t);
+      html += m[1].length > 2 ? `<h4>${inline(t)}</h4>` : `<h3${/^en bref/i.test(t) ? ' class="key"' : ""}>${inline(t)}</h3>`; continue; }
+    if ((m = l.match(/^\s*[-*•]\s+(.*)/))){ if (list === "ol" && /^\s{2,}/.test(l)){ html = html.replace(/<\/li>$/, `<br>– ${inline(m[1])}</li>`); continue; }
+      if (list !== "ul"){ close(); html += "<ul>"; list = "ul"; } html += `<li>${inline(m[1])}</li>`; continue; }
+    if ((m = l.match(/^\s*\d+[.)]\s+(.*)/))){ if (list !== "ol"){ close(); html += flow ? `<ol class="flow">` : "<ol>"; list = "ol"; } html += `<li>${inline(m[1])}</li>`; continue; }
+    if ((m = l.match(/^\s*>\s?(.*)/))){ close(); html += `<blockquote>${inline(m[1])}</blockquote>`; continue; }
     close(); html += `<p>${inline(l)}</p>`;
   }
   close(); return html;
@@ -2146,8 +2493,8 @@ function renderMsg(h, idx){
     ${s.base ? `<div class="m">↳ Texte plus récent, modifie ou complète ${esc(s.base.title)} (${fmtDate(s.base.date) || "sans date"})${s.also ? `. Passage repris à l'identique du texte du ${esc(s.also)}` : ""}</div>` : ""}
     ${(s.mod || []).map(m => `<div class="w">⚠ Modifié depuis par ${esc(m.title)} (${fmtDate(m.date) || "sans date"}) : ${esc(m.what)}. <button class="link" data-cmp="${s.doc_id}:${m.id}">Voir ce qui change</button></div>`).join("")}
     <div class="x">${(s.snippet || [[s.text.slice(0, 300), false]]).map(([t, on]) => on ? `<mark>${esc(t)}</mark>` : esc(t)).join("")}</div></div>`).join("");
-  const refs = hits ? (h.mode === "ia" ? `<div class="note" style="margin-top:14px;font-weight:600">Références</div>` : "") + hits : "";
-  return `<div class="msg bot" data-idx="${idx}"><div class="bubble">${tag}<div class="ans">${md(h.content)}</div>${refs}</div></div>`;
+  const refs = hits && h.mode === "ia" ? `<details class="refs"><summary>Textes cités (${h.sources.length})</summary>${hits}</details>` : hits;
+  return `<div class="msg bot" data-idx="${idx}"><div class="bubble">${tag}${readingAlerts(h)}<div class="ans">${markOdd(md(h.content), h.unknown)}</div>${extras(h)}${refs}</div></div>`;
 }
 function render(){
   const t = $("#thread");
@@ -2166,7 +2513,7 @@ function setMode(m){
   document.querySelectorAll("#modes button").forEach(b => b.classList.toggle("on", b.dataset.mode === m));
   $("#modehint").textContent = m === "extraits"
     ? "Instantané, sans IA : les passages des accords concernés, mots-clés surlignés."
-    : AI.engine ? "Synthèse simple par l'IA de l'iPad, à partir des 5 meilleurs passages. Rien ne sort de l'iPad."
+    : AI.engine ? "L'IA cherche dans tous les accords, situe chaque avenant et rédige une réponse détaillée. Rien ne sort de cet appareil."
                 : "IA non chargée : activez-la dans « IA & réglages » (ou elle se chargera à la première question).";
 }
 
@@ -2176,22 +2523,17 @@ async function ask(question){
   busy = true; $("#send").disabled = true;
   const prevQ = [...history].reverse().find(h => h.role === "user")?.content;
   history.push({role:"user", content:question}); render();
+  const prevA = [...history].reverse().find(h => h.role === "assistant" && h.mode === "ia" && h.content)?.content || "";
   const queries = expandQuery(question); if (prevQ) queries.push(prevQ.slice(0, 200) + " " + question);
-  const max = mode === "ia" ? 5 : 15, found = applyFamilies(search(queries, max, mode === "ia" ? 3 : 4), max);
-  const stems = [...new Set(queries.flatMap(tokens))];
-  const sources = found.map(({c, mod, also}, i) => {
-    const d = IDX.docs.get(c.doc_id) || {};
-    const base = isAmendment(d) ? IDX.docs.get(families().roots.get(d.id)) : null;
-    return {mod, base: base && {id:base.id, title:base.title, date:base.date}, also: also && fmtDate(also.date), n:i + 1, doc_id:c.doc_id, title:d.title, date:d.date, article:c.article, page:c.page, text:c.text, snippet:snippet(c.text, stems)};
-  });
+  const sources = mode === "ia" ? [] : toSources(applyFamilies(search(queries, 15, 4), 15), queries);
   let entry;
-  if (!sources.length){
+  if (mode !== "ia" && !sources.length){
     entry = {role:"assistant", mode, content:"Aucun passage pertinent dans les accords. Essayez d'autres mots-clés.", sources:[]};
   } else if (mode === "extraits"){
     const nd = new Set(sources.map(s => s.doc_id)).size;
     entry = {role:"assistant", mode, content:`**${sources.length} passage(s) trouvé(s) dans ${nd} accord(s)**, du plus pertinent au moins pertinent.`, sources};
   } else {
-    entry = {role:"assistant", mode:"ia", content:"", sources};
+    entry = {role:"assistant", mode:"ia", content:"", sources:[]};
     history.push(entry); render();
     const box = $("#thread").lastElementChild.querySelector(".ans");
     try{
@@ -2200,18 +2542,20 @@ async function ask(question){
         await loadAI();
         if (!AI.engine) throw new Error("l'IA n'a pas pu être chargée (voir « IA & réglages »)");
       }
-      box.innerHTML = `<div class="thinking"><span class="dot"></span><span class="dot"></span><span class="dot"></span> Rédaction de la synthèse…</div>`;
-      entry.content = await aiAnswer(question, sources, txt => { box.innerHTML = md(txt); });
-      const cited = new Set((entry.content.match(/\bS(\d+)\b/g) || []).map(x => +x.slice(1)));
-      if (cited.size) entry.sources = sources.filter(s => cited.has(s.n));
+      await holdStudy();
+      const wait = t => { box.innerHTML = `<div class="thinking"><span class="dot"></span><span class="dot"></span><span class="dot"></span> ${esc(t)}</div>`; };
+      $("#stopai").hidden = false; AI.stop = false;
+      Object.assign(entry, await expertAnswer(question, prevQ && {q:prevQ, a:prevA}, wait, txt => { box.innerHTML = md(txt); }));
     }catch(e){
       entry.mode = "extraits";
       entry.content = `⚠️ ${e.message || e}\n\nVoici les passages trouvés :`;
+      entry.sources = toSources(applyFamilies(search(queries, 15, 4), 15), queries);
     }
+    $("#stopai").hidden = true;
     history.pop();
   }
   history.push(entry); saveChat(); render();
-  busy = false; $("#send").disabled = false;
+  busy = false; $("#send").disabled = false; releaseStudy();
   const last = $("#thread").lastElementChild; if (last) last.scrollIntoView({block:"start", behavior:"smooth"});
 }
 function alertThread(t){ $("#thread").insertAdjacentHTML("beforeend", `<div class="err">${esc(t)}</div>`); }
@@ -2282,12 +2626,12 @@ function drawDocs(){
   $("#docnote").textContent = `${docs.length} accord(s) · ${IDX.chunks.size} passages indexés`;
   // chaque socle est suivi de ses textes plus récents, du plus ancien au plus récent
   const f2 = families(), shown = new Set(list.map(d => d.id)), tree = [];
-  for (const d of docs) if (f2.roots.get(d.id) === d.id) tree.push(...[d, ...(f2.kids.get(d.id) || [])].filter(x => shown.has(x.id)));
+  for (const d of docs) if (f2.roots.get(d.id) === d.id) tree.push(...[d, ...(f2.kids.get(d.id) || [])].filter(x => shown.has(x.id)).map(x => IDX.docs.get(x.id)));
   $("#doclist").innerHTML = tree.map(d => `<div class="doc${isAmendment(d) ? " kid" : ""}" data-id="${d.id}"><span class="ico">${esc((d.type || "").toUpperCase())}</span>
-    <span><div class="t">${esc(d.title)}</div><div class="m">${esc([fmtDate(d.date), d.pages + " p.", d.name].filter(Boolean).join(" · "))} · <button class="link" data-link="${d.id}">Date et lien</button></div>
+    <span><div class="t">${esc(d.title)}</div><div class="m">${esc([fmtDate(d.date), d.pages + " p.", d.name].filter(Boolean).join(" · "))} · <button class="link" data-link="${d.id}">Date et lien</button>${d.card?.parts?.length ? ` · <button class="link" data-card="${d.id}">Fiche de l'IA</button>` : ""}</div>
     ${familyState(d)}${readingState(d)}</span><button class="del" data-del="${d.id}" aria-label="Supprimer">🗑</button></div>`).join("")
     || `<div class="note">Aucun accord pour l'instant.</div>`;
-  drawOcrBox();
+  drawOcrBox(); drawStudy();
 }
 async function importFiles(files){
   const added = [], errs = [], twins = [], known = [], homonyms = [], seen = new Map();
@@ -2342,6 +2686,8 @@ $("#newchat").onclick = () => { if (!busy){ history = []; saveChat(); render(); 
 $("#thread").addEventListener("click", e => {
   const ex = e.target.closest("[data-ex]"); if (ex){ ask(ex.dataset.ex); return; }
   const cp = e.target.closest("[data-cmp]"); if (cp){ openCompare(...cp.dataset.cmp.split(":").map(Number)); return; }
+  const pg = e.target.closest("[data-see]"); if (pg){ openDoc(...pg.dataset.see.split(":").map(Number)); return; }
+  const fx = e.target.closest("[data-repair]"); if (fx){ const [id, n] = fx.dataset.repair.split(":").map(Number); openFixer([id], n, !IDX.docs.get(id)?.ocr?.[n]?.l); return; }
   const c = e.target.closest(".cite, .hit"); if (!c) return;
   const idx = Number(c.dataset.msg ?? c.closest(".msg")?.dataset.idx);
   const s = history[idx]?.sources?.find(x => String(x.n) === c.dataset.n); if (s) showExcerpt(s);
@@ -2351,6 +2697,7 @@ $("#doclist").addEventListener("click", e => {
   if (del){ e.stopPropagation(); confirmBtn(del, "Confirmer ?", async () => { await removeDoc(+del.dataset.del); drawDocs(); status(); }); return; }
   const rd = e.target.closest("[data-read]"); if (rd){ runOcr([+rd.dataset.read]); return; }
   const cp = e.target.closest("[data-cmp]"); if (cp){ openCompare(...cp.dataset.cmp.split(":").map(Number)); return; }
+  const cd = e.target.closest("[data-card]"); if (cd){ openCard(+cd.dataset.card); return; }
   const lk = e.target.closest("[data-link]"); if (lk){ openLink(+lk.dataset.link); return; }
   const nr = e.target.closest("[data-near]"); if (nr){ openDoc(+nr.dataset.near, 1); return; }
   const au = e.target.closest("[data-auto]"); if (au){ openFixer([+au.dataset.auto], 0, false, true); return; }
@@ -2378,6 +2725,9 @@ $("#sh-b").addEventListener("click", e => { const el = e.target.closest(".frag")
 $("#sh-b").addEventListener("keydown", e => { const el = e.target.closest(".frag"); if (el && e.target.matches("textarea") && e.key === "Enter" && !e.isComposing){ e.preventDefault(); el.classList.contains("word") ? settleWord(el) : settleFragment(el, 1); } });
 $("#sh-b").addEventListener("focusin", e => { if (e.target.matches(".frag:not(.word) textarea")) e.target.setSelectionRange(+e.target.dataset.a, +e.target.dataset.z); });   // sélectionne le mot le plus douteux
 $("#ocrstop").onclick = () => { OCR.stop = true; $("#ocrstop").disabled = true; $("#ocrmsg").textContent = "Arrêt après la page en cours…"; };
+$("#stopai").onclick = () => { AI.stop = true; AI.engine?.interruptGenerate(); };
+$("#studygo").onclick = async () => { pref.set("study", true); if (!AI.engine){ $("#studymsg").textContent = "Chargement de l'IA (la première fois : téléchargement)…"; await loadAI(); status(); if (!AI.engine) $("#studymsg").textContent = "L'IA n'a pas pu être chargée (voir « IA & réglages »)."; } else study(); };
+$("#studystop").onclick = () => { pref.set("study", false); STUDY.stop = true; AI.engine?.interruptGenerate(); $("#studymsg").textContent = "Pause…"; };
 $("#sh-x").onclick = closeSheet; $("#sheetbg").onclick = closeSheet;
 $("#modes").onclick = e => { const b = e.target.closest("button[data-mode]"); if (b) setMode(b.dataset.mode); };
 const ta = $("#q");
