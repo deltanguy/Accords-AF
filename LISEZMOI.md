@@ -9,7 +9,7 @@ Elle est gratuite, sans abonnement, et n'a jamais besoin d'être réinstallée.
 - **Hébergement :** il sert uniquement à mettre à disposition le *code* de l'appli, jamais vos accords.
   On utilise GitHub Pages, qui est gratuit.
 - **Téléchargements :** la première fois, l'appli télécharge sa bibliothèque PDF (environ 1 Mo) et, si vous activez l'IA,
-  le modèle (environ 1 Go, à faire en Wi-Fi). Ensuite, elle fonctionne même hors ligne.
+  le modèle (1,3 à 2,5 Go, à faire en Wi-Fi). Ensuite, elle fonctionne même hors ligne.
 - **Confidentialité :** un verrou technique (la ligne « Content-Security-Policy » en haut de `index.html`) interdit à
   la page de se connecter à tout autre serveur que ceux qui fournissent le code et le modèle. Aucun accord ne peut donc
   être envoyé à l'extérieur.
@@ -65,10 +65,17 @@ Elle est gratuite, sans abonnement, et n'a jamais besoin d'être réinstallée.
   Si le classement est faux, corrigez-le avec **Date et lien**. Dans les réponses, un article modifié depuis est signalé.
 - **Mode Extraits** : instantané et sans IA. Il affiche les passages concernés avec les mots-clés surlignés.
   Touchez un passage pour le lire en entier et ouvrir le document à la bonne page.
-- **Mode Synthèse IA** : une réponse courte, rédigée à partir des 5 passages les plus pertinents, avec des références [S1], [S2]…
-  Activez l'IA dans **IA & réglages** : le premier téléchargement prend quelques minutes, puis le chargement se fait en quelques secondes.
-  - Commencez avec le modèle **Qwen 2.5 – 1,5 milliard**. Si tout va bien, essayez le modèle 3 milliards, plus fin.
-    S'il plante, revenez au plus léger : un iPad Pro M2 de 8 Go est à la limite pour ce modèle.
+- **Mode Synthèse IA** : l'IA cherche sous plusieurs angles dans tous les accords, situe chaque avenant par rapport au texte qu'il
+  modifie, puis rédige une réponse détaillée : l'essentiel, la règle expliquée, des tableaux, ce que les avenants ont changé, un exemple.
+  - Sous la réponse, une frise montre tous les textes de la famille, du texte de base au dernier avenant. Elle est établie par
+    l'appli, pas par l'IA. Touchez une référence [S1] pour lire le passage.
+  - Si la réponse s'appuie sur une page mal lue par l'OCR, un encadré orange le dit et propose de voir ou de corriger la page.
+    Les chiffres de la réponse absents des textes lus sont aussi signalés.
+  - Activez l'IA dans **IA & réglages** : le premier téléchargement prend plusieurs minutes, puis le chargement est rapide.
+    Modèle conseillé : **Qwen 3.5 – 4 milliards** sur Mac (environ 2,5 Go), **2 milliards** sur un iPad de 8 Go.
+- **Étude des accords** (onglet Accords, bouton **Faire étudier les accords par l'IA**) : l'IA lit chaque texte en entier et rédige sa fiche.
+  Pour un avenant, elle note l'ancienne règle, la nouvelle et sa date d'effet. Ces fiches guident ensuite ses recherches.
+  La lecture peut durer plusieurs heures pour beaucoup de pages ; elle reprend où elle s'est arrêtée et ne relit que ce qui a changé.
 
 ## Limites à connaître
 
