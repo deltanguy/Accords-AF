@@ -58,6 +58,11 @@ Elle est gratuite, sans abonnement, et n'a jamais besoin d'être réinstallée.
   - Les numéros de renvoi vers une note sont écrits en petit : « plafond¹ », et « ¹ Plafond fixé par… » en bas de page.
   - **Contrôler tous les textes** passe le texte de tous les accords au dictionnaire et repère les phrases sans sens, même lues avec assurance.
   - **Exporter … fragment(s) pour Claude** crée des PDF avec, pour chaque fragment, l'image de 3 à 4 lignes de la page. Rien n'est envoyé : vous choisissez à qui donner ces fichiers. **Importer les réponses** met ensuite le texte à jour. Ne déposez jamais ces fichiers sur GitHub.
+  - Les tableaux sont écrits en lignes et en colonnes, avec leurs titres. Pour les pages lues avant cette version, **Retrouver les tableaux et
+    schémas** cherche les tableaux sans relire les pages : seules les cases sont relues, et vos corrections sont gardées.
+  - Un graphique ou un schéma est signalé dans le texte. Son image s'affiche sous la réponse et dans l'extrait. L'IA de l'appli ne voit pas les
+    images : **Exporter … schéma(s) pour Claude** permet de les faire décrire, puis **Importer les réponses** ajoute les descriptions.
+  - **Voir les … passage(s) illisible(s) ou incertain(s)** liste ce qu'une réponse importée a déclaré illisible ou douteux (« [?] »).
   - « 1er » et les renvois de notes mal lus (« 1° janvier », « GK1o ») sont rétablis quand le contexte est sûr.
   - Les paraphes et signatures manuscrits sont retirés du texte. Les taches et symboles de graphique aussi. Les noms manuscrits lus près des signatures et les tout petits chiffres isolés restent dans le texte, sans être soumis à vérification. Une ligne sans mot reconnaissable (tampon, tache) est mise de côté. **Voir**, sous l'accord, permet de la corriger.
   - **Trancher les mots répétés** : un sigle ou un nom validé une fois est accepté dans tous les accords. Une correction aussi.

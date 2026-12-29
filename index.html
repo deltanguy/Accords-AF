@@ -527,6 +527,11 @@ function gridLines(T){
   const head = T[0].map((_, c) => [...new Set(T.slice(0, top).map(r => r[c].t).filter(Boolean))].join(", ")), line = r => `| ${r.join(" | ")} |`;
   return [...title, line(head), `|${" --- |".repeat(C)}`, ...T.slice(top).map(r => full(r) ? line(r.map((c, i) => i ? "" : c.t)) : line(r.map(c => c.t)))].join("\n");
 }
+/* Pour l'IA seulement : les nombres isolés d'un graphique (axes, étiquettes) sont retirés, car elle les relie au hasard. */
+const blindFigs = t => t.replace(/^\[Schéma ou graphique, page (\d+), à regarder[^\n]*$/gm, (l, n) => {
+  const w = (l.split("Textes lisibles : ")[1] || "").replace(/\]$/, "").split(" ; ").filter(x => /\p{L}{3}/u.test(x)).join(" ; ");
+  return `[DESSIN NON LU, page ${n} : ses valeurs et ses liens te sont inconnus, réponds qu'il faut regarder ${/document Word/.test(l) ? "le dessin dans le document Word" : "l'image affichée sous la réponse"}.${w ? ` Mots visibles sur le dessin : ${w}` : ""}]`;
+});
 function figureText(z, ls, n){
   if (z.d) return `${FIG}, page ${n}, décrit d'après l'image : ${z.d.replace(/\s+/g, " ")}]`;
   const t = visualRows(ls).flatMap(r => r.a.map(l => l.t.replace(/\s+/g, " ").trim())).filter(t => /[\p{L}\d]{2}|\d/u.test(t)).join(" ; ");
@@ -2681,7 +2686,7 @@ const thinkOff = () => /^Qwen3/.test(AI.model || "") ? {extra_body:{enable_think
 const noThink = t => t.replace(/<think>[\s\S]*?(<\/think>|$)/g, "").trim();
 const tooLong = e => /context window|ContextWindow/i.test(`${e?.name} ${e?.message || e}`);
 async function complete(messages, max_tokens, temperature = .1){
-  const r = await AI.engine.chat.completions.create({messages, max_tokens, temperature, ...thinkOff()}), x = r.usage?.extra;
+  const r = await AI.engine.chat.completions.create({messages:messages.map(m => ({...m, content:blindFigs(m.content)})), max_tokens, temperature, ...thinkOff()}), x = r.usage?.extra;
   if (x?.decode_tokens_per_s) AI.speed = [x.prefill_tokens_per_s, x.decode_tokens_per_s].map(v => Math.max(1, Math.round(v))), pref.set("speed", AI.speed);
   return noThink(r.choices?.[0]?.message?.content || "");
 }
@@ -2701,7 +2706,7 @@ Règles absolues :
 - Écarte les extraits sans rapport avec la question, sans les mentionner. Si la réponse n'est pas dans les extraits, dis-le franchement.`;
 const BADRULE = `\n- Un extrait marqué MAL TRANSCRIT vient d'un scan mal lu : ne devine jamais un mot ou un chiffre illisible. Si ta réponse s'appuie sur une ligne entourée de [MAL TRANSCRIT PAR L'OCR : …], écris clairement que ce passage est mal transcrit à cause de l'OCR et qu'il faut le vérifier sur la page.`;
 const FIGRULE = `\n- Un extrait peut contenir un tableau (lignes « | … | »). La première ligne donne les titres des colonnes et la première colonne donne le cas. Prends la valeur à la croisée de la bonne ligne et de la bonne colonne, avec ces deux titres, sans la mélanger avec les cases voisines. Une case vide veut dire que le tableau ne donne pas de valeur.
-- Une ligne « [Schéma ou graphique…] » signale un dessin que tu ne vois pas. N'en déduis aucune valeur ni aucun ordre qui n'y soit écrit : dis qu'il faut regarder l'image, affichée sous ta réponse.`;
+- Une ligne « [DESSIN NON LU…] » signale un graphique ou un schéma que tu ne vois pas. Ne donne aucune valeur ni aucun ordre venant de ce dessin : écris que l'information est dans le dessin et qu'il faut regarder l'image, affichée sous ta réponse. Une ligne « décrit d'après l'image » peut être utilisée comme le texte.`;
 function answerFormat(sources){
   const changed = sources.some(s => s.mod.length || s.base);
   return `Rédige une réponse complète et développée en français, en Markdown, avec ces parties, dans cet ordre :
@@ -2743,7 +2748,7 @@ function sourceText(sources){
     }
     const lines = new Set(s.bad.flatMap(b => b.lines.map(flat)));
     const text = lines.size ? s.text.split("\n").map(l => lines.has(flat(l)) ? `[MAL TRANSCRIT PAR L'OCR : « ${l} »]` : l).join("\n") : s.text;
-    return `${head}[S${s.n}] ${s.article}, page ${s.page}${expired(s) ? `\nEXPIRÉ depuis le ${frDate(s.end)}` : ""}${future(s) ? `\nPAS ENCORE EN VIGUEUR avant le ${frDate(s.start)}` : ""}${s.mod.length ? `\nTEXTE ANCIEN, en partie remplacé par ${s.mod.map(m => `${m.title} du ${frDate(m.date)} (${m.what}${newer(m)})`).join(" ; ")}` : ""}${s.bad.length ? "\nMAL TRANSCRIT : extrait issu d'un scan en partie mal lu" : ""}\n${text}`;
+    return `${head}[S${s.n}] ${s.article}, page ${s.page}${expired(s) ? `\nEXPIRÉ depuis le ${frDate(s.end)}` : ""}${future(s) ? `\nPAS ENCORE EN VIGUEUR avant le ${frDate(s.start)}` : ""}${s.mod.length ? `\nTEXTE ANCIEN, en partie remplacé par ${s.mod.map(m => `${m.title} du ${frDate(m.date)} (${m.what}${newer(m)})`).join(" ; ")}` : ""}${s.bad.length ? "\nMAL TRANSCRIT : extrait issu d'un scan en partie mal lu" : ""}\n${blindFigs(text)}`;
   }).join("\n\n");
 }
 
