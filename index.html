@@ -1982,7 +1982,7 @@ function toSources(found, queries){
     const d = IDX.docs.get(c.doc_id) || {}, base = isAmendment(d) ? IDX.docs.get(families().roots.get(d.id)) : null, body = text || c.text;
     const next = all.get(c.doc_id)?.[c.seq + 1], last = page2 || Math.max(c.page, next?.article === c.article ? next.page : c.page);
     return {mod:mod || [], base: base && {id:base.id, title:base.title, date:base.date}, also: also && fmtDate(also.date), n:i + 1, doc_id:c.doc_id, title:d.title, date:d.date,
-      article:c.article, page:c.page, text:body, end:endOf(d), bad:badReading(c.doc_id, c.page, last, body), snippet:snippet(body, stems)};
+      article:c.article, page:c.page, text:body, end:endOf(d), start:startOf(d), bad:badReading(c.doc_id, c.page, last, body), snippet:snippet(body, stems)};
   });
 }
 
@@ -2018,7 +2018,8 @@ function research(queries, budget){
   for (const x of applyFamilies(wide, 30)){ const n = x.c.text.length + 220; if (size + n > budget){ if (kept.length > 3) continue; } kept.push(x); size += n; }
   // puis lecture dans l'ordre logique : famille par famille, du socle au dernier avenant, passages voisins recollés
   const fam = d => families().roots.get(d), rankOf = new Map(); kept.forEach((x, i) => { const f = fam(x.c.doc_id); if (!rankOf.has(f)) rankOf.set(f, i); });
-  kept.sort((a, b) => rankOf.get(fam(a.c.doc_id)) - rankOf.get(fam(b.c.doc_id)) || (IDX.docs.get(a.c.doc_id).date || "").localeCompare(IDX.docs.get(b.c.doc_id).date || "") || a.c.doc_id - b.c.doc_id || a.c.seq - b.c.seq);
+  const gone = c => { const e = endOf(IDX.docs.get(c.doc_id)); return +!!(e && e < today()); };   // les textes expirés en dernier
+  kept.sort((a, b) => gone(a.c) - gone(b.c) || rankOf.get(fam(a.c.doc_id)) - rankOf.get(fam(b.c.doc_id)) || (IDX.docs.get(a.c.doc_id).date || "").localeCompare(IDX.docs.get(b.c.doc_id).date || "") || a.c.doc_id - b.c.doc_id || a.c.seq - b.c.seq);
   const out = [];
   for (const x of kept){
     const l = out[out.length - 1];
@@ -2061,6 +2062,7 @@ Explique pas à pas, en 120 à 250 mots : le principe, qui est concerné, les co
 ## Tableau récapitulatif
 Un tableau Markdown | Situation | Règle actuelle | Référence |, une ligne par cas utile à la question. Recopie la condition exacte de chaque cas : ne transpose jamais la condition d'une catégorie à une autre.
 ${changed ? `## Ce que les avenants ont changé
+Seulement si un avenant modifie une règle liée à la question ; sinon, n'écris pas cette partie.
 Un tableau Markdown | Point | Avant | Maintenant | Depuis | Référence |, uniquement pour les points liés à la question. « Avant » est la règle qui s'appliquait juste avant ce changement, donc celle de l'avenant précédent s'il y en a un. « Depuis » est la date d'entrée en vigueur. Une ligne par changement réel, du plus ancien au plus récent ; n'y mets pas ce qui est resté identique. Termine par une phrase sur l'effet concret pour vous, pilote.
 ` : ""}## Exemple concret
 Un seul cas simple, en 2 à 4 phrases, qui applique une règle EN VIGUEUR avec les chiffres des extraits et le calcul s'il y en a un. N'invente aucun chiffre supplémentaire.
@@ -2070,6 +2072,13 @@ Seulement si les extraits prévoient une demande à faire, un recours ou un dél
 En 1 à 3 puces, les points utiles que les extraits ne précisent pas${sources.some(s => s.bad.length) ? ", et les passages mal transcrits" : ""}.
 ## En bref
 Pour finir, la réponse directe à la question en 2 ou 3 phrases, avec les règles EN VIGUEUR, leurs chiffres pour chaque catégorie et leurs références, sans rien ajouter à ce qui précède.`;
+}
+const expired = s => !!s.end && s.end < today(), future = s => !!s.start && s.start > today();
+// Rappel placé juste avant la question : un petit modèle oublie vite un avertissement lu plus haut
+function validity(sources){
+  const ref = l => l.map(s => `[S${s.n}]`).join(" "), old = sources.filter(expired), next = sources.filter(future);
+  return (old.length ? `\nATTENTION : ${ref(old)} viennent d'un texte EXPIRÉ (fin le ${[...new Set(old.map(s => frDate(s.end)))].join(", ")}). Ne présente jamais leur contenu comme la règle actuelle : donne d'abord la règle des autres extraits, puis dis que ce texte prévoyait autre chose mais qu'il a pris fin, sauf prorogation à vérifier. Écris-le aussi dans « En bref ».` : "")
+    + (next.length ? `\nATTENTION : ${ref(next)} ne s'appliquent pas encore (à partir du ${[...new Set(next.map(s => frDate(s.start)))].join(", ")}). Donne la règle d'aujourd'hui, puis celle qui viendra.` : "");
 }
 const cardOf = d => (d.card?.parts || []).map(p => p.text).join("\n");
 function sourceText(sources){
@@ -2084,7 +2093,7 @@ function sourceText(sources){
     }
     const lines = new Set(s.bad.flatMap(b => b.lines.map(flat)));
     const text = lines.size ? s.text.split("\n").map(l => lines.has(flat(l)) ? `[MAL TRANSCRIT PAR L'OCR : « ${l} »]` : l).join("\n") : s.text;
-    return `${head}[S${s.n}] ${s.article}, page ${s.page}${s.mod.length ? `\nTEXTE ANCIEN, en partie remplacé par ${s.mod.map(m => `${m.title} du ${frDate(m.date)} (${m.what}${newer(m)})`).join(" ; ")}` : ""}${s.bad.length ? "\nMAL TRANSCRIT : extrait issu d'un scan en partie mal lu" : ""}\n${text}`;
+    return `${head}[S${s.n}] ${s.article}, page ${s.page}${expired(s) ? `\nEXPIRÉ depuis le ${frDate(s.end)}` : ""}${future(s) ? `\nPAS ENCORE EN VIGUEUR avant le ${frDate(s.start)}` : ""}${s.mod.length ? `\nTEXTE ANCIEN, en partie remplacé par ${s.mod.map(m => `${m.title} du ${frDate(m.date)} (${m.what}${newer(m)})`).join(" ; ")}` : ""}${s.bad.length ? "\nMAL TRANSCRIT : extrait issu d'un scan en partie mal lu" : ""}\n${text}`;
   }).join("\n\n");
 }
 
@@ -2104,7 +2113,7 @@ async function expertAnswer(question, prev, wait, onText){
     try{
       const stream = await AI.engine.chat.completions.create({stream:true, temperature:.1, top_p:.9, max_tokens:answer, ...thinkOff(), messages:[
         {role:"system", content:ROLE + (sources.some(s => s.bad.length) ? BADRULE : "")},
-        {role:"user", content:`${sourceText(sources)}\n\n=====\n${prev ? `Question précédente : ${prev.q.slice(0, 300)}\nRéponse donnée : ${prev.a.replace(/\[S[^\]]*\]/g, "").replace(/^## .*$/gm, "").trim().slice(0, 500)}\n\n` : ""}Question du pilote : ${question}\n\n${answerFormat(sources)}`}]});
+        {role:"user", content:`${sourceText(sources)}\n\n=====\n${prev ? `Question précédente : ${prev.q.slice(0, 300)}\nRéponse donnée : ${prev.a.replace(/\[S[^\]]*\]/g, "").replace(/^## .*$/gm, "").trim().slice(0, 500)}\n\n` : ""}Question du pilote : ${question}\n${validity(sources)}\n\n${answerFormat(sources)}`}]});
       for await (const ch of stream){ const c = ch.choices?.[0]; text += c?.delta?.content || ""; reason = c?.finish_reason || reason; const t = noThink(text).replace(/^\s*##\s*Analyse[\s\S]*?(?=^## |$(?![\s\S]))/m, "").trim(); if (t) onText(t); }
     }catch(e){ if (tooLong(e) && turn < 3){ budget *= .7; continue; } throw e; }
     return checkAnswer(noThink(text), sources, question, AI.stop ? "Réponse arrêtée avant la fin." : reason === "length" ? "Réponse coupée car trop longue : posez une question plus ciblée pour la suite." : "");
@@ -2118,7 +2127,8 @@ function checkAnswer(text, sources, question, note){
   const ok = new Set(sources.map(s => s.n)), part = text.split(/^(?=##\s)/m), brief = part.findIndex(x => /^##\s*En bref/i.test(x));
   if (brief > 0) part.unshift(part.splice(brief, 1)[0].trimEnd() + "\n");
   const an = part.findIndex(x => /^##\s*Analyse/i.test(x)), analysis = an >= 0 && part.length > 1 ? part.splice(an, 1)[0].replace(/^.*\n/, "").trim() : "";   // rédigé en dernier pour être fidèle au reste, affiché en premier
-  text = part.filter(x => !/^##\s*D[ée]marche/i.test(x) || /^\s*\d+[.)]\s/m.test(x)).join("");
+  text = part.filter(x => !/^##\s*D[ée]marche/i.test(x) || /^\s*\d+[.)]\s/m.test(x))
+    .filter(x => !/^##\s*Ce que les avenants/i.test(x) || /^\s*\|.*\bS\d+/m.test(x)).join("");
   text = text.split("\n").filter(l => { const c = l.split("|").map(flat); return c.length < 6 || !c[2] || c[2] !== c[3]; }).join("\n");   // « avant » égal à « maintenant » : rien n'a changé
   text = text.replace(/\[(S\d+)\s*[,:–-]\s*(?!S?\d)[^\]]{1,80}\]/g, "[$1]").replace(/\[((?:S?\d+\s*(?:[,;]|et)?\s*)+)\]/g, (m, x) => { const n = (x.match(/\d+/g) || []).map(Number).filter(v => ok.has(v)); return n.length ? `[${n.map(v => "S" + v).join(", ")}]` : ""; });
   const cited = new Set((text.match(/\bS(\d+)\b/g) || []).map(x => +x.slice(1))), used = cited.size ? sources.filter(s => cited.has(s.n)) : sources;
@@ -2141,6 +2151,8 @@ function readingAlerts(h){
   if (bad.length) x += `<div class="ocrwarn"><b>⚠ Passages mal transcrits par la lecture du scan (OCR)</b><div>La réponse s'appuie sur des pages mal lues. Vérifiez-les avant de vous y fier.</div><ul>${bad.slice(0, 8).map(b =>
     `<li><span class="n">S${b.s.n}</span> ${esc(b.s.title)}, p. ${b.page} : fiabilité ${b.conf} %${b.lost ? `, ${b.lost} ligne(s) illisible(s) sur la page` : ""}${b.lines.length ? `<br><span class="q">« ${esc(b.lines[0].slice(0, 140))} »</span>` : ""}
     <button class="link" data-see="${b.s.doc_id}:${b.page}">Voir la page</button> · <button class="link" data-repair="${b.s.doc_id}:${b.page}">Corriger</button></li>`).join("")}</ul>${bad.length > 8 ? `<div>… et ${bad.length - 8} autre(s) page(s).</div>` : ""}</div>`;
+  const seen = new Map((h.sources || []).filter(s => expired(s) || future(s)).map(s => [s.doc_id, s]));
+  if (seen.size) x += `<div class="ocrwarn"><b>⚠ Texte${seen.size > 1 ? "s" : ""} à la validité limitée</b><ul>${[...seen.values()].map(s => `<li>${esc(s.title)} : ${expired(s) ? `conclu pour une durée déterminée, échéance dépassée le ${fmtDate(s.end)}. Ses règles ne s'appliquent plus, sauf prorogation.` : `en vigueur à partir du ${fmtDate(s.start)} seulement.`}</li>`).join("")}</ul></div>`;
   if (h.missing?.length) x += `<div class="ocrwarn"><b>⚠ Pages pas encore lues</b><ul>${h.missing.map(m => `<li>${esc(m.title)} : ${m.n} page(s) sans texte. Une règle peut y figurer. <button class="link" data-see="${m.id}:${m.page}">Voir</button></li>`).join("")}</ul></div>`;
   return x;
 }
@@ -2186,7 +2198,9 @@ Portée : pour chaque article modifié, une ligne « - » avec l'ancienne règle
 async function studyPart(d, p){
   const root = families().roots.get(d.id), av = root !== d.id; let old = "";
   const text = joinChunks(p.chunks).map(x => x[0]).join("\n");
-  if (av) old = changes(root, d.id).items.filter(i => i.before && i.after && flat(text).includes(flat(i.after).slice(0, 60))).slice(0, 5).map(i => i.before.slice(0, 900)).join("\n\n").slice(0, 4000);
+  if (av) old = changes(root, d.id).items.filter(i => i.before && i.after && flat(text).includes(flat(i.after).slice(0, 60))).slice(0, 5).map(i => {   // la version en vigueur juste avant : celle du dernier avenant plus ancien, sinon le texte de base
+    const prev = (families().kids.get(root) || []).filter(k => k.id !== d.id && (k.date || "") < (d.date || "")).map(k => [k, changes(root, k.id).items.find(x => x.num === i.num && x.after)]).filter(x => x[1]).pop();
+    return i.before.slice(0, 900) + (prev ? `\nPuis modifié par ${prev[0].title} (${frDate(prev[0].date)}) :\n${prev[1].after.slice(0, 600)}` : ""); }).join("\n\n").slice(0, 4000);
   const pages = [...new Set(p.chunks.map(c => c.page))], bad = pages.some(n => { const o = d.ocr?.[n]; return o && ((o.c < HARD && !o.fixed) || (o.l || []).some(isDoubtful)); });
   const ask = n => complete([{role:"system", content:CARD + (av ? CARD_AV : "")}, {role:"user", content:`${d.title} (${frDate(d.date)})${bad ? "\nAttention : scan en partie mal transcrit. Ne devine pas les mots illisibles ; ajoute une ligne « Mal transcrit : » avec les articles concernés." : ""}${old ? `\n\nANCIENS ARTICLES, avant modification :\n${old.slice(0, n / 2)}` : ""}\n\nTEXTE À LIRE :\n${text.slice(0, n)}`}], 700);
   for (let n = AI.ctx > 4096 ? 14000 : 7500; ; n *= .7){ try{ return {text: await ask(n), bad}; }catch(e){ if (!tooLong(e) || n < 2000) throw e; } }
