@@ -76,10 +76,12 @@ Elle est gratuite, sans abonnement, et n'a jamais besoin d'être réinstallée.
     Les chiffres de la réponse absents des textes lus sont aussi signalés.
   - Activez l'IA dans **IA & réglages** : le premier téléchargement prend plusieurs minutes, puis le chargement est rapide.
     Modèle conseillé : **Qwen 3.5 – 4 milliards** sur Mac (environ 2,5 Go), **2 milliards** sur un iPad de 8 Go.
-- **Étude des accords** (onglet Accords, bouton **Faire étudier les accords par l'IA**) : l'IA lit chaque texte en entier et rédige sa fiche.
-  Pour un avenant, elle note l'ancienne règle, la nouvelle et sa date d'effet. Ces fiches guident ensuite ses recherches.
-  La lecture peut durer plusieurs heures pour beaucoup de pages ; elle reprend où elle s'est arrêtée et ne relit que ce qui a changé.
-  Les passages identiques d'une version d'un accord à l'autre ne sont lus qu'une fois. L'étude est facultative : vous pouvez poser des questions avant la fin.
+- **Étude des accords** (onglet Accords, facultative) : l'IA rédige des fiches qui guident ensuite ses recherches. Deux boutons :
+  - **Étude rapide : une fiche par accord** : une seule lecture par accord. Un texte court est lu en entier ; d'un texte long, l'IA lit
+    le début, le sommaire et le début d'articles répartis dans tout le texte ; d'un avenant, les principaux articles modifiés, avant et après.
+  - **Lecture intégrale (longue)** : tous les textes, partie par partie, pour des fiches plus fines. Elle peut durer de nombreuses heures.
+  Les deux se mettent en pause, reprennent où elles s'étaient arrêtées et ne refont que ce qui a changé. Dans tous les cas, chaque question
+  est cherchée dans le texte complet de tous les accords, avec ou sans fiche.
 
 ## Limites à connaître
 
