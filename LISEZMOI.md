@@ -56,6 +56,9 @@ Elle est gratuite, sans abonnement, et n'a jamais besoin d'être réinstallée.
   - Une page bien lue n'est jamais relue. La lecture est enregistrée au fur et à mesure et reprend où elle s'est arrêtée.
     **Revoir les lignes douteuses à l'image** ne relit que ces lignes, pas les pages.
   - Les numéros de renvoi vers une note sont écrits en petit : « plafond¹ », et « ¹ Plafond fixé par… » en bas de page.
+  - **Contrôler tous les textes** passe le texte de tous les accords au dictionnaire et repère les phrases sans sens, même lues avec assurance.
+  - **Exporter … fragment(s) pour Claude** crée des PDF avec, pour chaque fragment, l'image de 3 à 4 lignes de la page. Rien n'est envoyé : vous choisissez à qui donner ces fichiers. **Importer les réponses** met ensuite le texte à jour. Ne déposez jamais ces fichiers sur GitHub.
+  - « 1er » et les renvois de notes mal lus (« 1° janvier », « GK1o ») sont rétablis quand le contexte est sûr.
   - Les paraphes et signatures manuscrits sont retirés du texte. Les taches et symboles de graphique aussi. Les noms manuscrits lus près des signatures et les tout petits chiffres isolés restent dans le texte, sans être soumis à vérification. Une ligne sans mot reconnaissable (tampon, tache) est mise de côté. **Voir**, sous l'accord, permet de la corriger.
   - **Trancher les mots répétés** : un sigle ou un nom validé une fois est accepté dans tous les accords. Une correction aussi.
   - **Corriger les fragments douteux** affiche l'image de chaque ligne mal lue, avec son texte à corriger dessous. **Corriger toute la
