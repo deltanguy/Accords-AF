@@ -1204,7 +1204,8 @@ async function settleFragment(el, state){
    3. S'il reste un doute, un second lecteur relit l'image de la ligne.
    Les chiffres d'un nombre ne sont jamais modifiés : un nombre mal lu est toujours soumis à l'utilisateur.
    État s = 3 : ligne confirmée ou corrigée automatiquement ; o = texte d'avant ; q = mots restés douteux. */
-const SWEEP = 5;  // version de la révision du texte faite à l'ouverture
+const INK = 2;    // version du tri des taches, symboles et paraphes d'après l'image
+const SWEEP = 6;  // version de la révision du texte faite à l'ouverture
 const PASS = 3;   // version de la contre-lecture : les fragments traités par une version antérieure sont revus
 const lig = w => w.toLowerCase().replace(/œ/g, "oe").replace(/æ/g, "ae").replace(/’/g, "'");
 const bareOf = w => norm(lig(w));
@@ -1335,6 +1336,7 @@ function resolveWord(p, D, ctx){
   const o = p.length > 2 ? options() : [], best = o[0], stem = w => norm(w).replace(/^\w+'/, ""), rival = o.find(x => stem(x[0]) !== stem(best[0]));
   if (upper && p.length < 6) return ctx.conf >= .7 || ctx.seen(p) || count >= 2 ? ok(p) : doubt(p);
   if (D.names?.has(low) && (ctx.conf >= .7 || ctx.seen(p))) return ok(p);
+  if (D.names?.has(low) && /^\p{Lu}/u.test(p) && p.length > 3) return ctx.conf >= .4 ? ok(p) : doubt(p);   // « Lille » n'est pas « Fille »
   const plain = !upper && !name, cut = splitWords(low, D), cutScore = cut ? cut.s : -99;
   // sigle, nom propre ou mot de métier : confirmé par l'image, par le second lecteur ou par sa répétition dans les accords
   const attested = count >= 3 && !(plain && best && best[2] <= .5 && (LM.uni.get(best[0]) || 0) > 5 * count);
@@ -1343,23 +1345,29 @@ function resolveWord(p, D, ctx){
   if (cut && (!best || cutScore > best[1] + (best[2] <= .5 ? 1 : -2))) return cut.a.every(x => x.length > 2) || cutScore > -20 ? ok(recase(p, cut.a.join(" "))) : doubt(recase(p, cut.a.join(" ")));
   if (!best) return ctx.conf >= .9 || (ctx.seen(p) && p.length > 4) ? ok(p) : doubt(p);
   if (plain && ctx.conf >= .95 && best[2] >= 1) return ok(p);   // mot bien imprimé, absent du dictionnaire
+  if (/^\p{Lu}\p{Ll}/u.test(p) && ctx.conf >= .8 && bareOf(best[0])[0] !== b[0] && best[2] > .1) return ok(p);
   const margin = best[1] - (rival ? rival[1] : -40), fits = logP(best[0].replace(/^\w+'/, ""), D), sure = fits > (p.length < 4 ? -9 : best[2] > .6 ? -14 : margin >= 4 ? -17 : -14.5) && margin >= (best[2] <= .6 ? 1.5 : 2.5) && (plain || upper && p.length > 4 || best[2] <= .5);
   return {t: recase(p, best[0]), ok: sure};
 }
 // Tournures toujours présentes dans un accord, rétablies quand elles sont presque lisibles
 const MONTHS = "janvier février mars avril mai juin juillet août septembre octobre novembre décembre".split(" ");
 function usual(t){
-  return t.replace(/^F\p{L}{1,3} [àaá] (?=\p{Lu})/u, "Fait à ").replace(/(^| )['’](?=[aeiouyéèêh]\p{L}{2})/gu, "$1l'").replace(/prud.{0,2}h?ommes?\b/giu, x => /^prud.{0,2}homme(s?)$/iu.test(x) ? x.slice(0, 4) + "'" + x.slice(x.search(/h/i)) : x)
+  return t.replace(/\b(par|et|de|à) ?(M|MM|Mr|Mme|Mlle)\.? ?(?=\p{Lu})/gu, (m, a, c) => `${a} ${c}${/^Mm|^Ml/.test(c) ? "" : "."} `).replace(/^F\p{L}{1,3} [àaá] (?=\p{Lu})/u, "Fait à ").replace(/(^| )['’](?=[aeiouyéèêh]\p{L}{2})/gu, "$1l'").replace(/prud.{0,2}h?ommes?\b/giu, x => /^prud.{0,2}homme(s?)$/iu.test(x) ? x.slice(0, 4) + "'" + x.slice(x.search(/h/i)) : x)
     .replace(/\b([àÀ])-la\b/g, "$1 la").replace(/\b(au|par)-d[eé][ilj1t][àaá]/giu, "$1-delà").replace(/(\d)\.(\d\d)(?= ?(?:euros?|€))/g, "$1,$2").replace(/\b(Chapitre|Titre|Annexe|Partie|Section) [Il1]([Il1]{0,2})(?=$|[ .:–-])/giu, (m, a, b) => a + " " + "I".repeat(b.length + 1))
     .replace(/^A\p{L}{4,7} (?=\d)/u, x => distance(bareOf(x.trim()), "article") <= 3 && !["annexe","avenant","accord","annee"].includes(bareOf(x.trim())) ? (x === x.toUpperCase() ? "ARTICLE " : "Article ") : x)
     .replace(/(\d|1er) (\p{L}{3,9}) (?=(?:19|20)\d\d(?!\d))/gu, (m, a, w) => { const b = MONTHS.map(x => [distance(bareOf(w), norm(x)), x]).sort((x, y) => x[0] - y[0]); return b[0][0] <= (w.length < 5 && bareOf(w)[0] !== norm(b[0][1])[0] ? 1 : 2) && b[0][0] < b[1][0] && b[0][0] ? `${a} ${b[0][1]} ` : m; });
 }
+const CIVIL = /^(?:(?:M|MM|Mr)\.|(?:Mme|Mlle|Mmes|Monsieur|Madame|Messieurs|Mesdames)\.?)$/;
 // Examine une ligne. info : {conf(position), alt, before, after, seen}
 function resolveLine(t, D, info){
   const out = [], bad = []; let num = false;
   t = usual(t);
   const words = [...t.matchAll(/\S+/g)].map(m => ({w:m[0], at:m.index})), core = w => (lig(w).match(/[\p{L}\d]+/gu) || []);
+  let civil = 0;   // après « M. » ou « Mme » : un nom, jamais remplacé par un mot du dictionnaire
   for (const [i, {w, at}] of words.entries()){
+    if (civil && /^[^\p{L}\d]*\p{L}?\p{Lu}/u.test(w)){
+      civil--; out.push(w); for (const p of w.match(/\p{L}+/gu) || []) if (p.length > 1 && info.conf(at, at + w.length) < .8 && !info.seen(p)) bad.push(p); continue; }
+    civil = CIVIL.test(w) ? 3 : 0;
     // mot coupé en fin de ligne, avec ou sans trait d'union
     const next = i === words.length - 1 && info.after ? info.after.trim().split(/\s+/)[0] : "", last = !i && info.before ? info.before.trim().split(/\s+/).pop() : "";
     const glue = (a, b) => { const x = core(a).pop() || "", y = core(b)[0] || ""; return x.length > 1 && y.length > 1 && (/[-¬]$/.test(a) || !isWord(x, D) && !isWord(y, D)) && (isWord(x + y, D) || (LM.uni.get(x + y) || 0) > 2); };
@@ -1431,6 +1439,24 @@ function strokes(im, l){
   const h = mid(big.map(p => p.y1 - p.y0 + 1)); return {h, k: h ? 2 * big.reduce((a, p) => a + p.n, 0) / big.reduce((a, p) => a + p.e, 0) / h : 1};
 }
 // Écarte les tracés manuscrits d'une page d'après son image ; renvoie leur nombre
+// Fragment d'un ou deux signes sans vraie lettre (tache, losange, barre) : 5. Tout petit nombre isolé, comme sur l'axe d'un graphique : 4
+function crumb(im, l, H){
+  const signs = (l.t.match(/[\p{L}\d]/gu) || []).length, page = Math.max(im.h, im.w) / 3508; if (signs > 5) return 0;
+  const P = inkParts(im, l).filter(p => (p.x0 < 2) + (p.y0 < 2) + (p.x1 > l.w - 3) + (p.y1 > l.h - 3) < 2), w = p => p.x1 - p.x0 + 1, h = p => p.y1 - p.y0 + 1;
+  const x0 = Math.min(...P.map(p => p.x0)), x1 = Math.max(...P.map(p => p.x1)), y0 = Math.min(...P.map(p => p.y0)), y1 = Math.max(...P.map(p => p.y1)), tall = P.length ? y1 - y0 + 1 : 0, wide = x1 - x0 + 1;
+  if (l.c < 70 && wide > 1.8 * tall && P.some(p => w(p) > .9 * wide)) return 5;   // barre ou trame d'un seul tenant
+  if (signs < 3){
+    if (tall < Math.max(.55 * H, 16 * page)) return 5;
+    if (Math.max(...P.map(h)) < Math.max(.5 * H, 16 * page)) return 4;
+    if (signs === 2 && l.h > 1.5 * l.w) return 5;   // symboles empilés
+    const glyphs = P.filter(p => h(p) > .55 * tall && w(p) < 1.3 * h(p)); if (!glyphs.length && wide > 1.3 * tall) return 5;
+    if (signs === 1 && glyphs.length === 1 && /[0oOQ°]/.test(l.t)){   // losange : ses côtés sont droits, à la différence d'un zéro
+      const g = glyphs[0], span = f => { const y = Math.round(l.y) + g.y0 + Math.round(f * (h(g) - 1)); let a = -1, b = -1; for (let x = g.x0; x <= g.x1; x++) if (im.g[y * im.w + Math.round(l.x) + x] < 150){ if (a < 0) a = x; b = x; } return a < 0 ? 0 : (b - a + 1) / w(g); };
+      if (w(g) > .8 * h(g) && span(.12) + span(.88) < 1.2) return 5;
+    }
+  }
+  return tall <= 23 * page && /^\W*(?:\d{1,2}|\d{1,2} ?[:hH] ?\d{0,2})\W*$/.test(l.t) ? 4 : 0;
+}
 function dropInk(ls, im, D){
   const S = ls.map(l => strokes(im, l)), ref = ls.map((l, i) => l.t.length > 8 && l.c >= 90 && S[i].k > .11 ? S[i].h : 0).filter(Boolean).sort((a, b) => a - b), H = ref[ref.length >> 1] || im.h / 160; let n = 0;
   ls.forEach((l, i) => {
@@ -1439,6 +1465,14 @@ function dropInk(ls, im, D){
     if (l.c >= 90 && (l.t.match(/\p{L}{4,}/gu) || []).filter(w => known(w, D) && w === w.toLowerCase()).length > 1) return;   // grand titre bien lu
     if (isDoubtful(l)) n++; l.s = 5; delete l.o; delete l.q;
   });
+  // zéro ou lettre O isolé dans un tableau : la largeur du signe et le reste de la colonne doivent concorder
+  for (const l of ls) if (isDoubtful(l) && /^[0oO]$/.test(l.o ?? l.t)){
+    const g = inkParts(im, l).filter(p => p.x0 > 1 && p.y0 > 1 && p.x1 < l.w - 2 && p.y1 < l.h - 2 && p.y1 - p.y0 > .6 * H); if (g.length !== 1) continue;
+    const a = (g[0].x1 - g[0].x0 + 1) / (g[0].y1 - g[0].y0 + 1), col = ls.filter(x => x !== l && x.c >= 90 && !isDoubtful(x) && x.s !== 4 && x.s !== 5 && x.x < l.x + l.w && x.x + x.w > l.x && x.t.length < 9), num = col.filter(x => /^\d[\d ,.]*$/.test(x.t)).length, let1 = col.filter(x => /^[A-Z]$/.test(x.t)).length;
+    const t = a < .8 && num > 1 && num > 3 * let1 ? "0" : a > .84 && a < 1.25 && let1 && let1 > 3 * num ? "O" : "";
+    if (t){ if (t !== l.t){ l.o ??= l.t; l.t = t; } l.s = 3; delete l.q; delete l.pc; delete l.alt; }
+  }
+  for (const l of ls) if (isDoubtful(l)){ const s = crumb(im, l, H); if (s){ l.s = s; n++; delete l.q; if (s === 5) delete l.o; } }
   return n;
 }
 function findInk(ls, D){
@@ -1455,7 +1489,26 @@ function findInk(ls, D){
     return (big && l.c < (signs <= 3 ? 95 : 85)) || ((out || after) && l.c < 85 && signs <= 10) || (l.c < 75 && signs <= 6 && !/\d/.test(l.t));
   });
 }
-const putAside = (ls, D) => { let n = 0; for (const l of findInk(ls, D)){ if (!l.s) n++; l.s = 5; } for (const l of ls) if (isDoubtful(l) && isNoise(l, D, ls)){ l.s = 4; n++; } return n; };
+const SIGNER = /^\W*par ?(?:M|MM|Mr|Mme|Mlle|Monsieur|Madame)\b/;
+function signZone(ls){
+  const y = re => ls.filter(l => l.t.length < 70 && re.test(l.o ?? l.t)).map(l => l.y).sort((a, b) => a - b), one = y(/^\W*(?:Fait (?:à|en)\b|Signatures?\W*$|Lu et approuvé)/i)[0] ?? Infinity;
+  const two = [SIGNER, /^\W*Pour (?:la |le |les |l['’])(?:Direction|Soci|Compagnie|Syndicat|Organisation|\p{Lu}{2,})/u].map(y).filter(a => a.length > 1).map(a => a[0]);
+  return Math.min(one, ...two);
+}
+// Noms écrits à la main près des signatures : le texte lu est gardé, sans demander de le vérifier
+function putNames(ls, D){
+  const y0 = signZone(ls); let n = 0;
+  for (const l of ls){
+    if (l.s === 1 || l.s === 2 || l.s === 5) continue;
+    const src = l.o ?? l.t, signer = SIGNER.test(src) && src.length < 50 && !/\d/.test(src);
+    if (signer && l.o && l.o !== l.t){ l.t = usual(l.o); if (l.t === l.o) delete l.o; }   // nom remplacé à tort par un mot courant
+    if (!isDoubtful(l)) continue;
+    const ws = l.t.match(/\p{L}+/gu) || [], signs = ws.join("").length, real = ws.filter(w => w.length > 3 && w === w.toLowerCase() && known(w, D) && logP(lig(w), D) > -13).length;
+    if (signer || (l.y >= y0 && signs <= 28 && real < 2 && !/\d/.test(l.t))){ l.s = 4; delete l.q; n++; }
+  }
+  return n;
+}
+const putAside = (ls, D) => { let n = putNames(ls, D); for (const l of findInk(ls, D)){ if (!l.s) n++; l.s = 5; } for (const l of ls) if (isDoubtful(l) && isNoise(l, D, ls)){ l.s = 4; n++; } return n; };
 function applyResult(l, r, sure){
   if (r.t !== l.t){ l.o ??= l.t; l.t = r.t; }
   delete l.q; l.a = l.z = 0;
@@ -1496,7 +1549,7 @@ async function verifyLines(best, img, only){
 function sweepDoc(d, D, word){
   let hit = 0; const ocr = {...d.ocr};
   for (const [n, o] of Object.entries(ocr)){
-    if (!o.l?.some(l => isDoubtful(l) || l.s === 4)) continue;
+    if (!o.l?.some(l => isDoubtful(l) || l.s === 4 || (l.s === 3 && l.o && SIGNER.test(l.o)))) continue;
     const seen = !word && (o.p || 0) >= PASS;   // déjà contre-lue : seul le tri des lignes illisibles reste à faire
     const l = o.l.map(x => ({...x})); let ch = 0;
     for (const [i, x] of l.entries()){
@@ -1505,7 +1558,7 @@ function sweepDoc(d, D, word){
       // sans l'image, un nombre d'un ancien fragment reste à contrôler
       applyResult(x, r, !r.bad.length && x.c >= 75 && !(blind && /\d/.test(x.t))); ch++; if (x.s) hit++;
     }
-    if (!word) ch += putAside(l, D);
+    if (!word){ const was = l.map(x => x.t).join("\n"); ch += putAside(l, D); if (was !== l.map(x => x.t).join("\n")) ch++; }
     if (ch){ const u = {...o, l}; u.t = composeText(l); u.c = pageConf(l); if (!worthKeeping(l)) delete u.l; ocr[n] = u; }
   }
   return {d: {...d, ocr}, hit};
@@ -1587,7 +1640,7 @@ async function recheckPage(reader, page, o){
   todo.forEach((x, i) => { const n = r.lines[i]; if (n.t && digits(n.t) !== digits(x.t)) x.hold = 1;   // deux lectures d'un nombre : on garde la première, à contrôler
     else if (n.t && n.c >= Math.min(x.c, 90) - 3){ x.o ??= x.t; Object.assign(x, {t:n.t, c:Math.round(n.c), m:Math.round(n.m), a:n.a, z:n.z, pc:n.pc, alt:n.alt}); } });
   await verifyLines({l}, im, isDoubtful);
-  const u = {...o, l, p: PASS, ink: 1, t: composeText(l), c: pageConf(l)}; if (!worthKeeping(l)) delete u.l; return u;
+  const u = {...o, l, p: PASS, ink: INK, t: composeText(l), c: pageConf(l)}; if (!worthKeeping(l)) delete u.l; return u;
 }
 // Second lecteur réglé pour lire une seule ligne ; les demandes passent une par une
 let checker = null;
@@ -1681,7 +1734,7 @@ async function runOcr(ids, onlyPage = 0, lines = false){
             const prev = read[n];
             if (keep) read[n] = {t: old, c: 100, kept: true};
             else if (prev?.t && wordStats(prev.t).common > wordStats(r.t).common) read[n] = {...prev, v: READER};
-            else read[n] = {t: r.t || old, c: r.blank ? 100 : r.t ? r.c : 0, v: READER, p: PASS, ink: 1, ...(r.l && {l: r.l}), ...(r.geo?.length && {geo: r.geo})};
+            else read[n] = {t: r.t || old, c: r.blank ? 100 : r.t ? r.c : 0, v: READER, p: PASS, ink: INK, ...(r.l && {l: r.l}), ...(r.geo?.length && {geo: r.geo})};
             if (onlyPage && keep) errs.push("le texte déjà présent est meilleur que la nouvelle lecture, il est conservé");
             count++; $("#ocrbar").style.width = 100 * count / total + "%"; await keepSafe();
           }
@@ -1700,6 +1753,7 @@ async function runOcr(ids, onlyPage = 0, lines = false){
   if (onlyPage && viewer){ $("#sh-m").textContent = OCR.last; viewer.text = true; drawPage(); }
 }
 // Accords importés avant cette version : repère une fois pour toutes leurs pages illisibles
+const misnamed = d => Object.values(d.ocr || {}).some(o => o.l?.some(l => l.s === 3 && l.o && SIGNER.test(l.o)));
 async function checkOldDocs(){
   const isOld = d => !d.sig || (d.type === "pdf" && d.tv !== TEXT), old = [...IDX.docs.values()].filter(isOld);
   for (const [i, d] of old.entries()){
@@ -1718,7 +1772,7 @@ async function checkOldDocs(){
     }catch(e){ console.warn(d.name, e); }
   }
   // fragments laissés par une contre-lecture antérieure : première passe immédiate, d'après le texte seul
-  const late = [...IDX.docs.values()].filter(d => d.swept !== SWEEP && (doubtCount(d) || setAside(d).length)); let settled = 0, aside = 0;
+  const late = [...IDX.docs.values()].filter(d => d.swept !== SWEEP && (doubtCount(d) || setAside(d).length || misnamed(d))); let settled = 0, aside = 0;
   if (late.length) try{
     OCR.checking = "Nouvelle vérification des fragments douteux…"; drawOcrBox(); const D = await prepareWords();
     for (const [i, d] of late.entries()){
@@ -1726,10 +1780,10 @@ async function checkOldDocs(){
       const cur = IDX.docs.get(d.id); if (!cur || fixer?.id === d.id) continue;
       const r = sweepDoc(cur, D); settled += r.hit; aside += sum(setAside(r.d)) - sum(setAside(cur)); await putDoc({...r.d, swept: SWEEP, stale: 1});
     }
-    OCR.last = `${settled} fragment(s) douteux réglé(s) automatiquement, ${aside} paraphe(s), signature(s) ou ligne(s) illisible(s) mis de côté.`;
+    OCR.last = `${settled} fragment(s) douteux réglé(s) automatiquement, ${aside} élément(s) mis de côté (paraphes, noms manuscrits, taches, petits repères).`;
   }catch(e){ console.warn("vérification des fragments", e); }
   // paraphes et signatures parmi ces fragments, d'après l'image des seules pages concernées
-  const pagesOf = d => Object.keys(d.ocr || {}).filter(n => !d.ocr[n].ink && d.ocr[n].l?.some(isDoubtful)), marked = [...IDX.docs.values()].filter(d => pagesOf(d).length), all = marked.reduce((a, d) => a + pagesOf(d).length, 0); let looked = 0, inked = 0;
+  const pagesOf = d => Object.keys(d.ocr || {}).filter(n => (d.ocr[n].ink || 0) < INK && d.ocr[n].l?.some(isDoubtful)), marked = [...IDX.docs.values()].filter(d => pagesOf(d).length), all = marked.reduce((a, d) => a + pagesOf(d).length, 0); let looked = 0, inked = 0;
   if (all) try{
     const D = await prepareWords();
     for (const d of marked){
@@ -1738,7 +1792,7 @@ async function checkOldDocs(){
       const o = await openPdf(await blob.arrayBuffer()), found = {};
       try{
         for (const n of pagesOf(d)){
-          if (OCR.running) break; OCR.checking = `Recherche des paraphes et signatures : page ${++looked}/${all}…`; drawOcrBox();
+          if (OCR.running) break; OCR.checking = `Recherche des paraphes, taches et symboles : page ${++looked}/${all}…`; drawOcrBox();
           const page = await o.pdf.getPage(+n), cv = await straightPage(page, d.ocr[n].geo), im = flatten(toGray(cv)); free(cv); page.cleanup(); await new Promise(r => setTimeout(r));
           const l = d.ocr[n].l.map(x => ({...x})); if (!im.blank) dropInk(l, im, D); found[n] = {from: d.ocr[n], l};
         }
@@ -1747,10 +1801,10 @@ async function checkOldDocs(){
       const ocr = {...cur.ocr}; let ch = 0;
       for (const [n, {from, l}] of Object.entries(found)) if (ocr[n] === from){   // page inchangée entre-temps
         const c = from.l.filter(isDoubtful).length - l.filter(isDoubtful).length; inked += c; ch++;
-        ocr[n] = {...from, l, ink: 1, t: c ? composeText(l) : from.t, c: pageConf(l)}; if (!worthKeeping(l)) delete ocr[n].l; }
+        ocr[n] = {...from, l, ink: INK, t: c ? composeText(l) : from.t, c: pageConf(l)}; if (!worthKeeping(l)) delete ocr[n].l; }
       if (ch) await putDoc({...cur, ocr, stale: 1});
     }
-    OCR.last = [OCR.last, `${inked} paraphe(s) ou signature(s) retiré(s) des fragments.`].filter(Boolean).join(" ");
+    OCR.last = [OCR.last, `${inked} paraphe(s), tache(s) ou symbole(s) retiré(s) des fragments.`].filter(Boolean).join(" ");
   }catch(e){ console.warn("paraphes", e); }
   OCR.checking = "";
   for (const d of [...IDX.docs.values()].filter(d => d.stale)) await (saving = saving.then(() => reindex(d.id)).catch(e => console.warn(d.name, e)));   // corrections interrompues
@@ -1774,7 +1828,7 @@ function readingState(d){
   const fixedN = autoFixed(d).reduce((a, x) => a + x[1], 0);
   if (fixedN) h += `<div class="m">${fixedN} ligne(s) corrigée(s) par la contre-lecture · <button class="link" data-auto="${d.id}">Revoir</button></div>`;
   const asideN = sum(setAside(d));
-  if (asideN) h += `<div class="m">${asideN} paraphe(s), signature(s) ou ligne(s) illisible(s) mis de côté · <button class="link" data-aside="${d.id}">Voir</button></div>`;
+  if (asideN) h += `<div class="m">${asideN} élément(s) mis de côté (paraphes, noms manuscrits, taches, petits repères) · <button class="link" data-aside="${d.id}">Voir</button></div>`;
   if (rest.length) h += `<div class="w">⚠ Lecture difficile, à vérifier : ${rest.slice(0, 12).map(n => `<button class="link" data-page="${n}">p. ${n}</button>`).join(", ")}${rest.length > 12 ? "…" : ""}</div>`;
   return h;
 }
