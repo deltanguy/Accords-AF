@@ -100,6 +100,7 @@
   .ans ol.flow{list-style:none;padding:0;counter-reset:f}.ans ol.flow li{counter-increment:f;position:relative;border:1px solid var(--line);background:var(--bg);border-radius:12px;padding:10px 14px 10px 50px;margin:0 0 18px}
   .ans ol.flow li::before{content:counter(f);position:absolute;left:12px;top:9px;width:26px;height:26px;border-radius:50%;background:var(--brand);color:var(--on-brand);font-weight:700;font-size:14px;display:grid;place-items:center}
   .ans ol.flow li:not(:last-child)::after{content:"↓";position:absolute;left:19px;bottom:-21px;color:var(--muted);font-weight:700}
+  mark.odd{background:var(--warn-bg);color:var(--warn);border-bottom:2px dotted var(--warn);font-weight:600}
   .refs{margin-top:14px}.refs summary{cursor:pointer;font-weight:600;color:var(--brand);min-height:32px}
   .frise{margin:18px 0 6px}.frise .ft{font-weight:700;color:var(--brand);margin-bottom:12px}.frise ol{list-style:none;display:flex;gap:0;overflow-x:auto;margin:0;padding:0 0 6px}
   .frise li{flex:1 0 190px;position:relative;padding:22px 14px 0 0;margin:0;font-size:14px;line-height:1.4}.frise li::before{content:"";position:absolute;left:0;right:0;top:6px;height:3px;background:var(--line)}
@@ -2045,32 +2046,35 @@ async function planQueries(question, prev){
 
 const ROLE = `Tu es l'expert RH d'une compagnie aérienne. Tu connais ses accords collectifs et tu expliques leurs règles à un pilote qui n'est pas juriste : avec précision, pédagogie et des phrases complètes. Tu t'adresses directement à lui : écris « vous », jamais « le pilote ».
 Règles absolues :
-- Tu t'appuies uniquement sur les extraits [S1], [S2]… fournis. Après chaque règle ou chiffre, mets sa référence, par exemple [S2]. Tu n'inventes aucun chiffre, date ou condition.
+- Tu t'appuies uniquement sur les extraits [S1], [S2]… fournis. Après chaque règle ou chiffre, mets sa référence, par exemple [S2]. Tu n'inventes aucun chiffre, date ou condition, et tu n'ajoutes aucune conséquence, aucun usage ni aucun total que les extraits n'écrivent pas.
 - Recopie exactement les chiffres, unités, délais, seuils et publics visés. Distingue toujours les catégories (long-courrier et moyen-courrier, temps plein et temps partiel, cadre et non-cadre…).
 - Hiérarchie : un avenant prévaut sur le texte plus ancien, mais seulement pour ce qu'il modifie ; le reste du texte d'origine continue de s'appliquer. Donne comme règle actuelle celle de l'avenant le plus récent. Un extrait marqué ÉCHÉANCE DÉPASSÉE n'est plus applicable en principe : dis-le.
 - Écarte les extraits sans rapport avec la question, sans les mentionner. Si la réponse n'est pas dans les extraits, dis-le franchement.`;
-const BADRULE = `\n- Un extrait marqué MAL TRANSCRIT vient d'un scan mal lu : ne devine jamais un mot ou un chiffre illisible. Si ta réponse s'appuie sur une ligne marquée [LIGNE MAL TRANSCRITE], écris clairement que ce passage est mal transcrit à cause de l'OCR et qu'il faut le vérifier sur la page.`;
+const BADRULE = `\n- Un extrait marqué MAL TRANSCRIT vient d'un scan mal lu : ne devine jamais un mot ou un chiffre illisible. Si ta réponse s'appuie sur une ligne entourée de [MAL TRANSCRIT PAR L'OCR : …], écris clairement que ce passage est mal transcrit à cause de l'OCR et qu'il faut le vérifier sur la page.`;
 function answerFormat(sources){
   const changed = sources.some(s => s.mod.length || s.base);
-  return `Rédige une réponse complète et développée en français, en Markdown, avec ces parties :
-## En bref
-La réponse directe à la question, avec la règle actuelle et ses chiffres, en 2 ou 3 phrases.
+  return `Rédige une réponse complète et développée en français, en Markdown, avec ces parties, dans cet ordre :
+## Analyse
+Ton brouillon, sans phrase longue. Pour chaque règle utile à la question, une ligne : la règle du texte de base, puis chaque avenant qui la modifie dans l'ordre des dates, puis « EN VIGUEUR : » avec la règle actuelle pour CHAQUE catégorie de pilotes citée (long-courrier, moyen-courrier…). Les parties suivantes n'utilisent que les règles EN VIGUEUR.
 ## La règle expliquée
-Explique pas à pas : le principe, qui est concerné, les conditions, la contrepartie, les exceptions. Définis les termes techniques quand les extraits les définissent.
+Explique pas à pas, en 120 à 250 mots : le principe, qui est concerné, les conditions, la contrepartie, puis les exceptions si les extraits en prévoient. Définis les termes techniques quand les extraits les définissent.
 ## Tableau récapitulatif
 Un tableau Markdown | Situation | Règle actuelle | Référence |, une ligne par cas différent.
 ${changed ? `## Ce que les avenants ont changé
-Un tableau Markdown | Point | Avant | Maintenant | Depuis | Référence |, uniquement pour les points liés à la question. « Avant » est la règle qui s'appliquait juste avant ce changement, donc celle de l'avenant précédent s'il y en a un. « Depuis » est la date d'entrée en vigueur. Une ligne par changement, du plus ancien au plus récent. Termine par une phrase sur l'effet concret pour vous, pilote.
+Un tableau Markdown | Point | Avant | Maintenant | Depuis | Référence |, uniquement pour les points liés à la question. « Avant » est la règle qui s'appliquait juste avant ce changement, donc celle de l'avenant précédent s'il y en a un. « Depuis » est la date d'entrée en vigueur. Une ligne par changement réel, du plus ancien au plus récent ; n'y mets pas ce qui est resté identique. Termine par une phrase sur l'effet concret pour vous, pilote.
 ` : ""}## Exemple concret
-Un seul cas simple, en 2 à 4 phrases, avec les chiffres des extraits et le calcul s'il y en a un. N'invente aucun chiffre supplémentaire.
+Un seul cas simple, en 2 à 4 phrases, qui applique une règle EN VIGUEUR avec les chiffres des extraits et le calcul s'il y en a un. N'invente aucun chiffre supplémentaire.
 ## Démarche
 Seulement si les extraits prévoient une demande à faire, un recours ou un délai à respecter : une liste numérotée d'étapes. Sinon, n'écris pas cette partie.
 ## À vérifier
-En 1 à 3 puces, les points utiles que les extraits ne précisent pas${sources.some(s => s.bad.length) ? ", et les passages mal transcrits" : ""}.`;
+En 1 à 3 puces, les points utiles que les extraits ne précisent pas${sources.some(s => s.bad.length) ? ", et les passages mal transcrits" : ""}.
+## En bref
+Pour finir, la réponse directe à la question en 2 ou 3 phrases, avec les règles EN VIGUEUR, leurs chiffres pour chaque catégorie et leurs références, sans rien ajouter à ce qui précède.`;
 }
 const cardOf = d => (d.card?.parts || []).map(p => p.text).join("\n");
 function sourceText(sources){
   let doc = 0;
+  const newer = m => { const nums = m.what.match(/\d+(?:\.\d+)*/g) || [], n = sources.filter(x => x.doc_id === m.id && nums.some(k => new RegExp(`article ${k.replace(".", "\\.")}(?!\\d)`, "i").test(x.text))).map(x => `[S${x.n}]`); return n.length ? `, nouvelle règle en ${n.join(" ")}` : ""; };
   return sources.map(s => {
     const d = IDX.docs.get(s.doc_id) || {}; let head = "";
     if (doc !== s.doc_id){ doc = s.doc_id;
@@ -2079,8 +2083,8 @@ function sourceText(sources){
       head = `### ${s.title} (${s.date ? "signé le " : ""}${frDate(s.date)}${eff ? `, en vigueur à partir du ${frDate(eff)}` : ""})${s.base ? `\nAVENANT ou texte plus récent, modifie : ${s.base.title} (${frDate(s.base.date)})` : ""}${s.end ? (s.end < today() ? `\nÉCHÉANCE DÉPASSÉE : durée déterminée, fin le ${frDate(s.end)}` : `\nDurée déterminée, fin le ${frDate(s.end)}`) : ""}${o ? `\nObjet : ${o.slice(0, 300)}` : ""}\n`;
     }
     const lines = new Set(s.bad.flatMap(b => b.lines.map(flat)));
-    const text = lines.size ? s.text.split("\n").map(l => lines.has(flat(l)) ? `${l} [LIGNE MAL TRANSCRITE]` : l).join("\n") : s.text;
-    return `${head}[S${s.n}] ${s.article}, page ${s.page}${s.mod.length ? `\nTEXTE ANCIEN, en partie remplacé par ${s.mod.map(m => `${m.title} du ${frDate(m.date)} (${m.what})`).join(" ; ")}` : ""}${s.bad.length ? "\nMAL TRANSCRIT : extrait issu d'un scan en partie mal lu" : ""}\n${text}`;
+    const text = lines.size ? s.text.split("\n").map(l => lines.has(flat(l)) ? `[MAL TRANSCRIT PAR L'OCR : « ${l} »]` : l).join("\n") : s.text;
+    return `${head}[S${s.n}] ${s.article}, page ${s.page}${s.mod.length ? `\nTEXTE ANCIEN, en partie remplacé par ${s.mod.map(m => `${m.title} du ${frDate(m.date)} (${m.what}${newer(m)})`).join(" ; ")}` : ""}${s.bad.length ? "\nMAL TRANSCRIT : extrait issu d'un scan en partie mal lu" : ""}\n${text}`;
   }).join("\n\n");
 }
 
@@ -2090,7 +2094,7 @@ async function expertAnswer(question, prev, wait, onText){
   if (AI.stop) return {content:"Réponse arrêtée.", sources:[]};
   const queries = [...expandQuery(question), ...plan]; if (prev && !plan.length) queries.push(prev.q.slice(0, 200) + " " + question);
   // environ 3 caractères par jeton ; le reste de la mémoire sert aux consignes et à la réponse
-  const answer = AI.ctx > 4096 ? 1900 : 1000; let budget = (AI.ctx - answer - 1150) * 3;
+  const answer = AI.ctx > 4096 ? 2300 : 1200; let budget = (AI.ctx - answer - 1150) * 3;
   for (let turn = 0; ; turn++){
     const sources = toSources(research(queries, budget), queries);
     if (!sources.length) return {content:"Aucun passage des accords ne répond à cette question. Essayez avec d'autres mots, par exemple ceux employés dans le texte de l'accord.", sources:[], seen:0};
@@ -2098,10 +2102,10 @@ async function expertAnswer(question, prev, wait, onText){
     wait(`Lecture de ${sources.length} passages dans ${nd} texte(s), puis rédaction…`);
     let text = "", reason = "";
     try{
-      const stream = await AI.engine.chat.completions.create({stream:true, temperature:.2, top_p:.9, max_tokens:answer, ...thinkOff(), messages:[
+      const stream = await AI.engine.chat.completions.create({stream:true, temperature:.1, top_p:.9, max_tokens:answer, ...thinkOff(), messages:[
         {role:"system", content:ROLE + (sources.some(s => s.bad.length) ? BADRULE : "")},
         {role:"user", content:`${sourceText(sources)}\n\n=====\n${prev ? `Question précédente : ${prev.q.slice(0, 300)}\nRéponse donnée : ${prev.a.replace(/\[S[^\]]*\]/g, "").replace(/^## .*$/gm, "").trim().slice(0, 500)}\n\n` : ""}Question du pilote : ${question}\n\n${answerFormat(sources)}`}]});
-      for await (const ch of stream){ const c = ch.choices?.[0]; text += c?.delta?.content || ""; reason = c?.finish_reason || reason; const t = noThink(text); if (t) onText(t); }
+      for await (const ch of stream){ const c = ch.choices?.[0]; text += c?.delta?.content || ""; reason = c?.finish_reason || reason; const t = noThink(text).replace(/^\s*##\s*Analyse[\s\S]*?(?=^## |$(?![\s\S]))/m, "").trim(); if (t) onText(t); }
     }catch(e){ if (tooLong(e) && turn < 3){ budget *= .7; continue; } throw e; }
     return checkAnswer(noThink(text), sources, question, AI.stop ? "Réponse arrêtée avant la fin." : reason === "length" ? "Réponse coupée car trop longue : posez une question plus ciblée pour la suite." : "");
   }
@@ -2111,10 +2115,14 @@ const numbersIn = t => { const s = norm(t).replace(/(\d)[\s  ](?=\d{3}\b)/g, "$1
   for (const w of s.match(/[a-z]+/g) || []) if (WORDNUM[w]) out.add(String(WORDNUM[w])); return out; };
 // Contrôle de la réponse par le code, pas par l'IA : références inexistantes, chiffres introuvables, scans douteux, textes manquants
 function checkAnswer(text, sources, question, note){
-  const ok = new Set(sources.map(s => s.n));
+  const ok = new Set(sources.map(s => s.n)), part = text.split(/^(?=##\s)/m), brief = part.findIndex(x => /^##\s*En bref/i.test(x));
+  if (brief > 0) part.unshift(part.splice(brief, 1)[0].trimEnd() + "\n");
+  const an = part.findIndex(x => /^##\s*Analyse/i.test(x)), analysis = an >= 0 && part.length > 1 ? part.splice(an, 1)[0].replace(/^.*\n/, "").trim() : "";   // rédigé en dernier pour être fidèle au reste, affiché en premier
+  text = part.filter(x => !/^##\s*D[ée]marche/i.test(x) || /^\s*\d+[.)]\s/m.test(x)).join("");
+  text = text.split("\n").filter(l => { const c = l.split("|").map(flat); return c.length < 6 || !c[2] || c[2] !== c[3]; }).join("\n");   // « avant » égal à « maintenant » : rien n'a changé
   text = text.replace(/\[(S\d+)\s*[,:–-]\s*(?!S?\d)[^\]]{1,80}\]/g, "[$1]").replace(/\[((?:S?\d+\s*(?:[,;]|et)?\s*)+)\]/g, (m, x) => { const n = (x.match(/\d+/g) || []).map(Number).filter(v => ok.has(v)); return n.length ? `[${n.map(v => "S" + v).join(", ")}]` : ""; });
   const cited = new Set((text.match(/\bS(\d+)\b/g) || []).map(x => +x.slice(1))), used = cited.size ? sources.filter(s => cited.has(s.n)) : sources;
-  const have = numbersIn(sources.map(s => `${s.title} ${s.date} ${s.article} ${s.page} ${s.text} ${s.mod.map(m => m.date + " " + m.title)} ${s.end || ""} ${(s.date + " " + (s.end || "") + " " + (startOf(IDX.docs.get(s.doc_id)) || "")).replace(/-0?/g, " ")}`).join(" ") + " " + question);
+  const have = numbersIn(used.map(s => `${s.title} ${s.date} ${s.article} ${s.page} ${s.text} ${s.mod.map(m => m.date + " " + m.title)} ${s.end || ""} ${(s.date + " " + (s.end || "") + " " + (startOf(IDX.docs.get(s.doc_id)) || "")).replace(/-0?/g, " ")}`).join(" ") + " " + question);
   const unknown = [...new Set((text.replace(/\[[^\]]*\]/g, " ").replace(/^\s*\d+[.)]\s/gm, " ").replace(/(\d)[\s  ](?=\d{3}\b)/g, "$1").match(/\d+(?:[.,]\d+)?/g) || []))].filter(x => !have.has(String(+x.replace(",", "."))));
   // frise : tous les textes des familles citées, et ce que chacun change aux articles cités
   const f = families(), lines = [];
@@ -2124,19 +2132,25 @@ function checkAnswer(text, sources, question, note){
       what: d.id === r ? "Texte de base" : changes(r, d.id).items.filter(i => i.num && i.kind !== "absent").slice(0, 8).map(i => `art. ${i.num} ${i.kind}`).join(", ") || f.why(d.id)})));
   }
   const missing = [...new Map(lines.flat().map(x => x.id).concat(used.map(s => s.doc_id)).map(id => [id, IDX.docs.get(id)])).values()].filter(d => d?.toRead?.length).map(d => ({id:d.id, title:d.title, n:d.toRead.length, page:d.toRead[0]}));
-  return {content:text + (note ? `\n\n*${note}*` : ""), sources:used, seen:sources.length, seenDocs:new Set(sources.map(s => s.doc_id)).size, unknown, lines, missing};
+  return {content:text + (note ? `\n\n*${note}*` : ""), sources:used, analysis, seen:sources.length, seenDocs:new Set(sources.map(s => s.doc_id)).size, unknown, lines, missing};
 }
-function extras(h){
+const markOdd = (html, odd) => odd?.length ? html.split(/(<button.*?<\/button>|<[^>]*>)/).map((x, i) => i % 2 ? x : x.replace(/\d+(?:[.,]\d+)?/g, n => odd.includes(n) ? `<mark class="odd">${n}</mark>` : n)).join("") : html;
+function readingAlerts(h){
   if (h.mode !== "ia") return ""; let x = "";
   const bad = (h.sources || []).flatMap(s => (s.bad || []).map(b => ({...b, s})));
   if (bad.length) x += `<div class="ocrwarn"><b>⚠ Passages mal transcrits par la lecture du scan (OCR)</b><div>La réponse s'appuie sur des pages mal lues. Vérifiez-les avant de vous y fier.</div><ul>${bad.slice(0, 8).map(b =>
     `<li><span class="n">S${b.s.n}</span> ${esc(b.s.title)}, p. ${b.page} : fiabilité ${b.conf} %${b.lost ? `, ${b.lost} ligne(s) illisible(s) sur la page` : ""}${b.lines.length ? `<br><span class="q">« ${esc(b.lines[0].slice(0, 140))} »</span>` : ""}
     <button class="link" data-see="${b.s.doc_id}:${b.page}">Voir la page</button> · <button class="link" data-repair="${b.s.doc_id}:${b.page}">Corriger</button></li>`).join("")}</ul>${bad.length > 8 ? `<div>… et ${bad.length - 8} autre(s) page(s).</div>` : ""}</div>`;
   if (h.missing?.length) x += `<div class="ocrwarn"><b>⚠ Pages pas encore lues</b><ul>${h.missing.map(m => `<li>${esc(m.title)} : ${m.n} page(s) sans texte. Une règle peut y figurer. <button class="link" data-see="${m.id}:${m.page}">Voir</button></li>`).join("")}</ul></div>`;
-  if (h.unknown?.length) x += `<div class="note">Chiffres à contrôler, car absents tels quels des textes lus (calcul de l'exemple ou erreur) : ${esc(h.unknown.slice(0, 10).join(" ; "))}.</div>`;
+  return x;
+}
+function extras(h){
+  if (h.mode !== "ia") return ""; let x = "";
+  if (h.unknown?.length) x += `<div class="note"><mark class="odd">Chiffres surlignés</mark> : absents tels quels des textes cités. C'est un calcul de l'IA ou une erreur, à contrôler (${esc(h.unknown.slice(0, 10).join(" ; "))}).</div>`;
   for (const l of h.lines || []) x += `<div class="frise"><div class="ft">Du texte de base au dernier avenant</div><ol>${l.map((d, i) => `<li class="${d.cited ? "on" : ""}"><button class="link" data-see="${d.id}:1">${esc(d.title)}</button>
     <div class="m">${esc(fmtDate(d.date) || "sans date")}${d.start && d.start !== d.date ? ` · en vigueur le ${fmtDate(d.start)}` : ""}${i === l.length - 1 ? " · <b>texte le plus récent</b>" : ""}${d.end ? ` · ${d.end < today() ? "échéance dépassée" : "échéance"} (${fmtDate(d.end)})` : ""}</div><div>${esc(d.what)}</div>${i ? `<button class="link" data-cmp="${l[0].id}:${d.id}">Voir ce qui change</button>` : ""}</li>`).join("")}</ol></div>`;
   if (h.seen) x += `<div class="note">${h.seen} passage(s) lu(s) dans ${h.seenDocs} texte(s).</div>`;
+  if (h.analysis) x += `<details class="refs"><summary>Comment l'IA a comparé les textes</summary>${md(h.analysis)}</details>`;
   return x;
 }
 
@@ -2254,7 +2268,7 @@ function renderMsg(h, idx){
     ${(s.mod || []).map(m => `<div class="w">⚠ Modifié depuis par ${esc(m.title)} (${fmtDate(m.date) || "sans date"}) : ${esc(m.what)}. <button class="link" data-cmp="${s.doc_id}:${m.id}">Voir ce qui change</button></div>`).join("")}
     <div class="x">${(s.snippet || [[s.text.slice(0, 300), false]]).map(([t, on]) => on ? `<mark>${esc(t)}</mark>` : esc(t)).join("")}</div></div>`).join("");
   const refs = hits && h.mode === "ia" ? `<details class="refs"><summary>Textes cités (${h.sources.length})</summary>${hits}</details>` : hits;
-  return `<div class="msg bot" data-idx="${idx}"><div class="bubble">${tag}<div class="ans">${md(h.content)}</div>${extras(h)}${refs}</div></div>`;
+  return `<div class="msg bot" data-idx="${idx}"><div class="bubble">${tag}${readingAlerts(h)}<div class="ans">${markOdd(md(h.content), h.unknown)}</div>${extras(h)}${refs}</div></div>`;
 }
 function render(){
   const t = $("#thread");
