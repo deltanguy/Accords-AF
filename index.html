@@ -113,6 +113,7 @@
   .diff p{white-space:pre-wrap;margin:6px 0 10px}.diff .m{color:var(--muted);font-size:14px}
   .sheet input[type=date]{height:44px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:0 12px}
   .sheet.wide{width:min(1240px,100%);height:94%}
+  .figgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;margin:14px 0}.figpick{display:flex;flex-direction:column;gap:6px;text-align:left;font:inherit;color:inherit;background:var(--bg);border:2px solid var(--line);border-radius:12px;padding:10px;cursor:pointer}.figpick[aria-pressed=true]{border-color:var(--brand-2);box-shadow:0 0 0 2px var(--brand-2)}.figpick img,.figpick .ph{width:100%;height:170px;object-fit:contain;background:#fff;border-radius:6px}.figpick .ph{display:grid;place-items:center;color:#777}.figpick b{font-size:14px}.figpick small{color:var(--muted);overflow-wrap:anywhere}
   .frag{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12px 0;background:var(--bg)}
   .sheet .frag canvas{margin:0 0 8px;box-shadow:none;border-radius:6px}
   .frag .row{flex-wrap:nowrap}.frag textarea{flex:1;min-width:0;min-height:44px;resize:none;line-height:1.4;border:1px solid var(--line);border-radius:10px;background:var(--card);padding:9px 12px;font-size:17px}
@@ -178,6 +179,7 @@
         <button class="btn ghost small" id="ctlgo">Contrôler tous les textes</button>
         <button class="btn small" id="susgo" hidden>Relire</button>
         <button class="btn small" id="expgo" hidden>Exporter</button>
+        <button class="btn small" id="figsort" hidden>Trier les schémas</button>
         <button class="btn ghost small" id="figgo" hidden>Exporter les schémas</button>
         <button class="btn ghost small" id="impgo">Importer les réponses</button>
         <button class="btn ghost small" id="xstop" hidden>Arrêter</button>
@@ -341,22 +343,32 @@ async function openPdf(buf){
    Les traits de la page donnent les cases d'un tableau ; sans traits, ce sont les colonnes alignées. Chaque tableau est écrit
    rangée par rangée (« | a | b | »), chaque dessin est signalé par une ligne « [Schéma ou graphique…] ».
    Zone : {k: "t" tableau ou "f" figure, x, y, w, h (page redressée, 300 points par pouce), cols, rows, m: cases fusionnées, d: description importée} */
-const ZV = 1;   // version de ce repérage
+const ZV = 2;   // version de ce repérage
 const ZN = 2;   // version de la recherche sur les pages scannées sans tableau trouvé
 const FIG = "[Schéma ou graphique", isRow = l => /^\|.*\|$/.test(l), isRule = l => /^\|(?: --- \|)+$/.test(l);
 const mid = l => [l.x + l.w / 2, l.y + l.h / 2], within = (z, l, p = 0) => { const [x, y] = mid(l); return x > z.x - p && x < z.x + z.w + p && y > z.y - p && y < z.y + z.h + p; };
 // Longs traits fins, horizontaux ou verticaux : {p: position, a, b: extrémités}
 function findRules(im){
-  const f = Math.max(1, Math.round(im.w / 1240)), w = Math.floor(im.w / f), h = Math.floor(im.h / f), on = new Uint8Array(w * h);
-  for (let y = 0; y < h * f; y++){ const o = ((y / f) | 0) * w, r = y * im.w; for (let x = 0; x < w * f; x++) if (im.g[r + x] < (im.th || 165)) on[o + ((x / f) | 0)] = 1; }
-  const scan = (n, len, dp, dl, min) => {   // n lignes de longueur len ; dp, dl : pas dans le tableau
+  const f = Math.max(1, Math.round(im.w / 1240)), w = Math.floor(im.w / f), h = Math.floor(im.h / f), on = new Uint8Array(w * h); let onV = on;
+  if (im.clean){   // image nette : un trait est plus foncé que ses deux côtés, même gris clair, même sur un fond de couleur
+    onV = new Uint8Array(w * h); const g = im.g, W = im.w;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++){
+      const v = g[y * W + x], i = y * w + x; if (v < 140){ on[i] = onV[i] = 1; continue; } if (v > 236) continue;
+      const j = y * W + x, light = d => Math.min(Math.max(g[j - 3 * d], g[j - 5 * d]), Math.max(g[j + 3 * d], g[j + 5 * d])) - v > 18;
+      if (y > 4 && y < h - 5 && light(W)) on[i] = 1; if (x > 4 && x < w - 5 && light(1)) onV[i] = 1;
+    }
+  } else for (let y = 0; y < h * f; y++){ const o = ((y / f) | 0) * w, r = y * im.w; for (let x = 0; x < w * f; x++) if (im.g[r + x] < (im.th || 165)) on[o + ((x / f) | 0)] = 1; }
+  const scan = (n, len, dp, dl, min, on) => {   // n lignes de longueur len ; dp, dl : pas dans le tableau
     const segs = [], at = (p, i) => p >= 0 && p < n && on[p * dp + i * dl];
     for (let p = 0; p < n; p++) for (let i = 0; i < len; i++){
       if (!at(p, i)) continue; let j = i, last = i, k = 0;
       for (; j < len && j - last <= 3; j++) if (at(p, j) || at(p - 1, j) || at(p + 1, j)){ last = j; k++; }
       const L = last - i + 1; if (L >= min && k > .9 * L){
         let u = 0, v = 0; for (let q = i; q <= last; q++){ if (at(p - 5, q) || at(p - 4, q)) u++; if (at(p + 5, q) || at(p + 4, q)) v++; }
-        const a = Math.min(u, v) / L, b = Math.max(u, v) / L; if (a < .22 && (b < .34 || b > .92 || L > .2 * w)) segs.push({p, a: i, b: last});
+        const a = Math.min(u, v) / L, b = Math.max(u, v) / L; if (im.clean){   // image nette : un vrai trait est continu, même serré contre du texte ; des chiffres empilés ne le sont pas
+          let s = 0; for (let q = i; q <= last; q++) if (at(p, q)) s++;
+          if ((s > .985 * L && a < .6) || (a < .06 && (b < .15 || b > .92))) segs.push({p, a: i, b: last});
+        } else if (a < .22 && (b < .34 || b > .92 || L > .2 * w)) segs.push({p, a: i, b: last});
       }
       i = Math.max(i, last);
     }
@@ -369,22 +381,29 @@ function findRules(im){
     return out.filter(o => o.c > .55 * (o.b - o.a + 1));
   };
   // part d'un bord de case où subsiste un trait mince, même en pointillé
-  const thin = (p, a, b, hz) => {
-    p = Math.round(p); let k = 0, n = 0; const dark = (q, i) => { const x = hz ? i : q, y = hz ? q : i; return x >= 0 && y >= 0 && x < w && y < h && on[y * w + x]; };
+  const thin = (p, a, b, hz) => { if (im.clean) return 0;
+    p = Math.round(p); let k = 0, n = 0; const dark = (q, i) => { const x = hz ? i : q, y = hz ? q : i; return x >= 0 && y >= 0 && x < w && y < h && (hz ? on : onV)[y * w + x]; };
     for (let i = Math.round(a) + 4; i < b - 4; i++){ n++; for (let q = p - 5; q <= p + 5; q++) if (dark(q, i)){ let u = q, v = q; while (dark(u - 1, i) && q - u < 9) u--; while (dark(v + 1, i) && v - q < 9) v++; if (v - u < 6) k++; break; } }
     return n ? k / n : 0;
   };
-  return {f, w, h, thin, H: scan(h, w, w, 1, Math.round(w * .04)), V: scan(w, h, 1, w, Math.round(w * .025))};
+  return {f, w, h, thin, H: scan(h, w, w, 1, Math.round(w * .04), on), V: scan(w, h, 1, w, Math.round(w * .025), onV)};
 }
 const cluster = (v, tol) => { const out = []; for (const x of [...v].sort((a, b) => a - b)){ const g = out.at(-1); if (g && x - g.at(-1) <= tol) g.push(x); else out.push([x]); } return out.map(g => g.reduce((a, b) => a + b, 0) / g.length); };
 const covered = (lines, p, a, b, tol) => { const iv = lines.filter(l => Math.abs(l.p - p) <= tol).flatMap(l => l.iv).sort((x, y) => x[0] - y[0]); let e = a, s = 0; for (const [u, v] of iv){ const x = Math.max(e, u), y = Math.min(b, v); if (y > x){ s += y - x; e = y; } } return s / (b - a || 1); };
+// Tableaux empilés presque bord à bord : séparés là où plus aucun trait vertical ne passe
+function splitStack(g){
+  const Hs = g.filter(l => l.hz), Vs = g.filter(l => !l.hz), ys = cluster(Hs.map(l => l.p), 5); if (ys.length < 4 || Vs.length < 2) return [g];
+  const gaps = ys.slice(1).map((y, i) => y - ys[i]).sort((a, b) => a - b), mid = gaps[gaps.length >> 1], cuts = ys.slice(1).map((y, i) => [ys[i], y]).filter(([a, b]) => b - a > 5 && b - a < .75 * mid && !Vs.some(v => covered([v], v.p, a + 2, b - 2, 1) > .4)).map(([a, b]) => (a + b) / 2);
+  if (!cuts.length) return [g]; const E = [-1, ...cuts, 1e9];
+  return E.slice(1).map((e, i) => g.flatMap(l => { if (l.hz) return l.p > E[i] && l.p < e ? [l] : []; const iv = l.iv.filter(([a, b]) => (a + b) / 2 > E[i] && (a + b) / 2 < e); return iv.length ? [{...l, iv, a: Math.min(...iv.map(v => v[0])), b: Math.max(...iv.map(v => v[1]))}] : []; })).filter(q => q.length);
+}
 // Tableaux quadrillés et dessins au trait
 function findZones(im){
   const {f, w, h, H, V, thin} = findRules(im), all = [...H.map(l => ({...l, hz: 1})), ...V], up = all.map((_, i) => i), root = i => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; };
   for (let i = 0; i < H.length; i++) for (let j = 0; j < V.length; j++){ const a = H[i], b = V[j]; if (b.p > a.a - 9 && b.p < a.b + 9 && a.p > b.a - 9 && a.p < b.b + 9) up[root(i)] = root(H.length + j); }
   const groups = new Map(); all.forEach((l, i) => { const r = root(i); groups.has(r) ? groups.get(r).push(l) : groups.set(r, [l]); });
   const zones = [], boxes = [];
-  for (const g of groups.values()){
+  for (const g of [...groups.values()].flatMap(splitStack)){
     const Hs = g.filter(l => l.hz), Vs = g.filter(l => !l.hz); if (!Hs.length || !Vs.length) continue;
     const x0 = Math.min(...Hs.map(l => l.a), ...Vs.map(l => l.p)), x1 = Math.max(...Hs.map(l => l.b), ...Vs.map(l => l.p)), y0 = Math.min(...Vs.map(l => l.a), ...Hs.map(l => l.p)), y1 = Math.max(...Vs.map(l => l.b), ...Hs.map(l => l.p));
     const edge = (v, a, b) => { const c = cluster(v, 9); if (c[0] - a > 22) c.unshift(a); if (b - c.at(-1) > 22) c.push(b); return c; };
@@ -472,6 +491,18 @@ function growFigure(z, ls){
 }
 // Un tableau aux traits incomplets ressemble à un dessin : ses colonnes alignées le trahissent
 const asTable = (z, ls, pad) => { if (z.k !== "f") return [z]; const mine = ls.filter(l => within(z, l)), al = alignedZones(mine, pad); return al.length && mine.filter(l => al.some(a => within(a, l, 6))).length > .6 * mine.length ? al : [z]; };
+// Morceaux d'un même dessin, exporté en plusieurs images ou cadres voisins : réunis
+function joinFigs(zs, gap){
+  const out = zs.slice(); for (let again = true; again;){ again = false;
+    for (let i = 0; i < out.length && !again; i++) for (let j = i + 1; j < out.length && !again; j++){ const a = out[i], b = out[j]; if (a.x > b.x + b.w + gap || b.x > a.x + a.w + gap || a.y > b.y + b.h + gap || b.y > a.y + a.h + gap) continue;
+      const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y); out[i] = {...a, x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y}; out.splice(j, 1); again = true; } }
+  return out;
+}
+// Page de texte encadrée ou bordée de traits de révision : des phrases, pas un dessin
+function isProse(z, ls){
+  const rows = visualRows(ls.filter(l => l.t.trim() && within(z, l))).map(r => ({n: r.a.map(l => l.t).join(" ").trim(), w: r.a.at(-1).x + r.a.at(-1).w - r.a[0].x})), all = rows.reduce((a, r) => a + r.n.length, 0), long = rows.filter(r => r.n.split(/\s+/).length > 6 && r.w > .55 * z.w).reduce((a, r) => a + r.n.length, 0);
+  return all > 500 && long > .7 * all;
+}
 const words2 = t => t.split(/\s+/).filter(Boolean);
 // Répartit les mots d'une ligne entre les morceaux relus case par case
 function splitLike(t, parts){
@@ -537,7 +568,7 @@ const blindFigs = t => t.replace(/^\[Schéma ou graphique, page (\d+), à regard
 function figureText(z, ls, n){
   if (z.d) return `${FIG}, page ${n}, décrit d'après l'image : ${z.d.replace(/\s+/g, " ")}]`;
   const t = visualRows(ls).flatMap(r => r.a.map(l => l.t.replace(/\s+/g, " ").trim())).filter(t => /[\p{L}\d]{2}|\d/u.test(t)).join(" ; ");
-  return `${FIG}, page ${n}, à regarder sur l'image.${t ? ` Textes lisibles : ${t.length > 700 ? t.slice(0, 700) + "…" : t}` : ""}]`;
+  return `${FIG}, page ${n}, à regarder sur l'image.${t ? ` Textes lisibles : ${t.length > 3000 ? t.slice(0, 3000) + "…" : t}` : ""}]`;
 }
 function itemsText(items, marks){   // marks : où commence chaque morceau dans le texte, pour retrouver sa place
   let s = "", lastY = null, lastH = 0;
@@ -582,15 +613,22 @@ async function pdfZones(page, boxes, vp){
     }
   });
   const scan = area > .6 * W * H; if (scan && !boxes(0).length) return [];   // scan sans texte : ses tableaux sont repérés à la lecture
-  let zones = [], deg = 0;
+  // images collées dans la page ; ni en-tête, ni pied, ni page scannée
+  const glued = scan ? [] : pics.filter(z => z.w * z.h < .7 * W * H && !(z.y + z.h < .16 * H) && !(z.y > .9 * H)), k = pxScale(page) / pxScale(page, 150);
+  let zones = [], deg = 0, im = null;
+  if (paths > 5 || scan || glued.some(z => z.w > .1 * W)){ const cv = await renderPage(page, 150); im = toGray(cv); free(cv); if (!scan) im.clean = 1; }
   if (paths > 5 || scan){
-    const cv = await renderPage(page, 150), k = pxScale(page) / pxScale(page, 150); let im = toGray(cv); free(cv); if (!scan) im.th = 232;   // image nette : les traits gris clair comptent
     if (scan){ im = flatten(im); if (im.blank) return []; deg = skewAngle(im); if (deg){ const c = toCanvas(im, deg); im = toGray(c); free(c); } }
     const S = v => Math.round(v * k); zones = findZones(im).map(z => ({...z, x: S(z.x), y: S(z.y), w: S(z.w), h: S(z.h), ...(z.cols && {cols: z.cols.map(S), rows: z.rows.map(S)}), ...(deg && {geo: [deg]})}));
   }
-  // images collées dans la page : graphiques, plans ; ni logo d'en-tête, ni page scannée
-  if (!scan) for (const z of pics) if (z.w > .2 * W && z.h > .07 * H && z.w * z.h < .7 * W * H && !(z.y + z.h < .16 * H) && !(z.y > .9 * H) && !zones.some(o => within(o, z))) zones.push(z);
-  const all = boxes(deg); zones = zones.flatMap(z => asTable(z, all, 0));
+  const all = boxes(deg); zones = zones.flatMap(z => asTable(z, all, 0)); const tabs = zones.filter(z => z.k === "t" && (scan || tableText(z, all.filter(l => within(z, l)))));
+  // un dessin utile porte des mots ou des nombres : signatures, logos et photos collés sont laissés de côté
+  const print = scan ? [] : inkBlocks(im || {w: 0, h: 0, g: []}, []).filter(b => b.h > 7 && b.h < 26 && b.w < 14 * b.h).map(b => ({x: b.x * k, y: b.y * k, w: b.w * k, h: b.h * k}));
+  // ou deux axes sur fond blanc
+  let R = null; const axes = z => { if (!im) return false; let n = 0, w = 0; for (let y = z.y / k | 0; y < (z.y + z.h) / k && y < im.h; y += 3) for (let x = z.x / k | 0; x < (z.x + z.w) / k && x < im.w; x += 3){ n++; if (im.g[y * im.w + x] > 235) w++; } if (w < .7 * n) return false;
+    R ||= findRules(im); const cut = (l, a, b) => Math.min(l.b * R.f * k, b) - Math.max(l.a * R.f * k, a), on = (l, a, b) => l.p * R.f * k > a && l.p * R.f * k < b; return R.H.some(l => on(l, z.y, z.y + z.h) && cut(l, z.x, z.x + z.w) > .5 * z.w) && R.V.some(l => on(l, z.x, z.x + z.w) && cut(l, z.y, z.y + z.h) > .5 * z.h); };
+  const figs = joinFigs([...zones.filter(z => z.k === "f"), ...glued.filter(z => !tabs.some(t => within(t, z)))], scan ? 0 : .02 * W).filter(z => scan || (z.w > .13 * W && z.h > .035 * H && (print.filter(b => within(z, b)).length > 6 || all.filter(b => within(z, b)).length > 3 || axes(z))));
+  zones = [...tabs, ...figs.filter(z => !isProse(z, all))];
   const free1 = all.filter(b => !zones.some(z => within(z, b)));
   return [...zones, ...alignedZones(free1).map(z => ({...z, ...(deg && {geo: [deg]})}))].sort((a, b) => a.y - b.y);
 }
@@ -599,9 +637,10 @@ async function pageRead(page, known){   // {t: texte, z: tableaux et dessins}
   const box = (it, deg = 0) => { const m = pdfjs.Util.transform(vp.transform, it.transform), h = Math.hypot(m[2], m[3]), w = it.width * vp.scale, [x, y] = turned(m[4], m[5], vp.width, vp.height, deg); return {x, y: y - .8 * h, w, h, t: it.str, it, up: Math.abs(m[1]) < .3 * Math.abs(m[0])}; };
   const boxes = deg => items.filter(it => it.str.trim() && it.transform).map(it => box(it, deg)).filter(b => b.up), n = page.pageNumber;
   let zones = known; if (!zones) try{ zones = await pdfZones(page, boxes, vp); }catch(e){ console.warn("tableaux, page " + n, e); zones = []; }
-  if (!zones.length) return {t: itemsText(items), z: []};
+  const away = zones.filter(q => q.off); zones = zones.filter(q => !q.off);   // dessins écartés par l'utilisateur
+  if (!zones.length) return {t: itemsText(items), z: away};
   if (!known) zones = zones.map(q => q.k === "f" ? growFigure(q, boxes(q.geo?.[0] || 0)) : unmerge(q, boxes(q.geo?.[0] || 0)));
-  const own = new Map(), z = []; let left = new Set(items);
+  const own = new Map(), z = [...away]; let left = new Set(items);
   for (const q of zones){
     const deg = q.geo?.[0] || 0, mine = [...left].filter(it => it.str && it.transform).map(it => box(it, deg)).filter(b => within(q, b) && (b.up || q.k === "f")); let t;
     if (q.k === "t"){   // chaque case est lue comme une petite page
@@ -715,7 +754,7 @@ async function docxPages(buf){
         else if (ln !== "p") walk(c);
       }
     };
-    walk(p); push(parts); if (pic && !out) push(`${FIG}, page ${page}, à regarder dans le document Word.${drawn ? ` Textes lisibles : ${drawn.slice(0, 700)}` : ""}]`);
+    walk(p); push(parts); if (pic && !out) push(`${FIG}, page ${page}, à regarder dans le document Word.${drawn ? ` Textes lisibles : ${drawn.slice(0, 3000)}` : ""}]`);
   }
   function table(t){
     const rows = kids(t, "tr").map(tr => { const r = []; for (const tc of kids(tr, "tc", "sdt").flatMap(c => c.localName === "sdt" ? kids(c, "sdtContent").flatMap(x => kids(x, "tc")) : [c])){
@@ -1113,7 +1152,7 @@ function nearDocs(){
   return m;
 }
 // (Ré)enregistre le texte d'un accord : passages, date, pages restant à lire
-const TEXT = 4;   // version de l'extraction du texte (2 : numéros de renvoi, 3 : « 1er », 4 : tableaux et dessins)
+const TEXT = 5;   // version de l'extraction du texte (2 : numéros de renvoi, 3 : « 1er », 4 : tableaux et dessins, 5 : tableaux empilés ou en couleur, signatures écartées)
 async function saveText(doc, rawPages){
   const ocr = doc.ocr || {};
   const pages = rawPages.map(([n, s]) => [n, ((ocr[n]?.kept ? s : ocr[n]?.t) ?? s).split("\n").map(noteMarks).map(ordinals).join("\n")]);
@@ -1121,7 +1160,7 @@ async function saveText(doc, rawPages){
     tv: TEXT, sig: signature(pages.map(p => p[1]).join("\n")), nchars: pages.reduce((a, p) => a + p[1].trim().length, 0),
     toRead: rawPages.filter(([n, , bad]) => bad && !ocr[n]).map(p => p[0])};
   if (doc.type === "pdf"){ const old = doc.lay || {}; upd.layv = ZV; upd.lay = {};   // une description importée suit son dessin
-    for (const [n, , , z] of rawPages) if (z?.length) upd.lay[n] = z.map(q => { const o = q.d ? null : old[n]?.find(o => o.d && within(q, o)); return o ? {...q, d: o.d} : q; }); }
+    for (const [n, , , z] of rawPages) if (z?.length) upd.lay[n] = z.map(q => { const o = q.d || q.off ? null : old[n]?.find(o => (o.d || o.off || o.keep) && within(q, o)); return o ? {...q, ...(o.d && {d: o.d}), ...(o.off && {off: 1}), ...(o.keep && {keep: 1})} : q; }); }
   const chunks = buildChunks(pages).map((c, seq) => ({...c, doc_id: doc.id, seq}));
   const t = tx(["docs", "chunks"], "readwrite"), cs = t.objectStore("chunks");
   (await reqP(cs.index("doc").getAllKeys(doc.id))).forEach(k => cs.delete(k));
@@ -1473,6 +1512,7 @@ function flagHours(ls){
 }
 function pageZones(im, ls, n, zs = findZones(im)){
   const good = ls.filter(inText); zs = zs.flatMap(z => asTable(z, good, .2)).map(z => z.k === "t" ? unmerge(z, good) : z);
+  zs = zs.filter(z => z.k === "t" || (!isProse(z, good) && ls.filter(l => within(z, l) && /[\p{L}\d]/u.test(l.t)).length > 2));
   const all = [...zs, ...alignedZones(ls.filter(l => inText(l) && !zs.some(z => within(z, l))), .2)];
   for (const z of all) if (z.k === "t") flagHours(ls.filter(l => within(z, l)));
   return all.map(z => { if (z.k !== "t") return {...growFigure(z, ls), p: n}; const t = tableText(z, ls.filter(l => inText(l) && within(z, l))); return t && {...z, p: n, hd: flat(t.split("\n").find(isRow)).slice(0, 80)}; }).filter(Boolean).sort((a, b) => a.y - b.y);
@@ -1513,7 +1553,7 @@ const inText = l => l.s === 1 || l.s === 3 || ((!l.s || l.s === 4) && l.c >= 50)
 const composeText = (ls, zs) => {
   const rows = new Map(), put = (r, t) => rows.set(r, [...(rows.get(r) || []), t]), used = new Set();
   for (const z of zs || []){
-    const mine = ls.filter(l => !used.has(l) && within(z, l)), ok = mine.filter(inText), t = z.k === "t" ? tableText(z, ok) : figureText(z, ok, z.p); if (!t) continue;
+    if (z.off) continue; const mine = ls.filter(l => !used.has(l) && within(z, l)), ok = mine.filter(inText), t = z.k === "t" ? tableText(z, ok) : figureText(z, ok, z.p); if (!t) continue;
     mine.forEach(l => used.add(l)); const after = mine.length ? mine : ls.filter(l => l.y > z.y + z.h / 2); put((after.length ? Math.min(...after.map(l => l.r)) : 1e6) - .5, t);
   }
   for (const l of ls) if (inText(l) && !used.has(l)) put(l.r, l.t);
@@ -2414,6 +2454,7 @@ function drawExchange(){
   $("#ctlgo").hidden = $("#impgo").hidden = !idle; $("#susgo").hidden = !idle || !sus; $("#expgo").hidden = !idle || !n;
   $("#susgo").textContent = `Relire les ${sus} page(s) incompréhensibles`; $("#expgo").textContent = `Exporter ${n} fragment(s) pour Claude`;
   const figs = docs.reduce((a, d) => a + figsLeft(d).length, 0); $("#figgo").hidden = !idle || !figs; $("#figgo").textContent = `Exporter ${figs} schéma(s) pour Claude`;
+  const sort = figsToSort().length, away = sort ? 0 : figsToSort(true).length; $("#figsort").hidden = !idle || !(sort || away); $("#figsort").textContent = sort ? `Trier ${sort} schéma(s)` : `Revoir les ${away} schéma(s) écarté(s)`;
   $("#xmsg").textContent = XC.busy || [XC.last, !idle ? "Disponible à la fin de la lecture ou de la vérification en cours." : n ? "L'export contient, pour chaque fragment, l'image de quelques lignes de l'accord, sans son nom. Rien n'est envoyé : c'est vous qui donnez les fichiers." : "", idle && figs ? "L'IA de l'appli ne voit pas les dessins. L'export des schémas contient chaque dessin en entier, sans le nom de l'accord." : ""].filter(Boolean).join(" ");
 }
 const xshow = (t, part = 0) => { XC.busy = t; $("#xbar").style.width = 100 * part + "%"; drawExchange(); return new Promise(r => setTimeout(r)); };
@@ -2528,22 +2569,65 @@ async function exportFigures(){
   }
   close(); XC.busy = ""; XC.last = (errs.length ? "⚠ " + errs.join(" · ") + " " : "") + (XC.files.length ? `${XC.files.length} fichier(s) prêt(s) : cliquez sur chacun pour l'enregistrer, avant de fermer l'appli.` : "Aucun fichier produit."); drawExchange();
 }
+// Change un dessin (description, écarté, gardé) et sa ligne dans le texte. w : {ocr, lay}, modifiés sur place
+function editFigure(w, n, test, patch){
+  const o = w.ocr[n], own = o && !o.kept, list = own ? o.z : w.lay?.[n], back = patch.off === 0, z = list?.find(q => q.k === "f" && !q.off !== back && test(q)); if (!z) return false;
+  const nz = {...z, ...patch}; if (back) delete nz.off; const zs = list.map(q => q === z ? nz : q); if (!own){ w.lay = {...w.lay, [n]: zs}; return true; }
+  let t = o.t;
+  if (o.l) t = composeText(o.l, zs);
+  else if (back){ const L = figWords(z.was || ""), T = t.split("\n"), i = L.length ? T.findIndex((_, k) => L.every((x, q) => T[k + q] === x)) : -1; i < 0 ? T.push(z.was || figureText(nz, [], n)) : T.splice(i, L.length, z.was); delete nz.was; t = T.join("\n"); }
+  else if (patch.d || patch.off){ const k = list.filter(q => q.k === "f" && !q.off).indexOf(z); let i = -1; t = t.split("\n").flatMap(s => { if (!s.startsWith(FIG) || ++i !== k) return [s]; if (patch.d) return [figureText(nz, [], n)]; nz.was = s; return figWords(s); }).join("\n"); }
+  w.ocr[n] = {...o, z: zs, t}; return true;
+}
+const figWords = s => (s.split("Textes lisibles : ")[1] || "").replace(/…?\]$/, "").split(" ; ").filter(x => x.trim());   // mots imprimés sur un dessin
+/* Tri des dessins : planches de vignettes, dans l'ordre de l'export. Ceux qui ne sont pas choisis sont écartés */
+const FIGPAGE = 60; let figView = null;
+const figsToSort = off => [...IDX.docs.values()].flatMap(d => (off ? allZones(d, 1).filter(z => z.k === "f") : figsLeft(d).filter(z => !z.keep)).map(z => ({id: d.id, n: z.p, z, s: {title: d.title}})));
+function openFigs(from = 0, off = false){
+  if (OCR.running || XC.busy) return; closeSheet(); const all = figsToSort(off); if (from >= all.length) from = 0; const list = all.slice(from, from + FIGPAGE); if (!list.length) return;
+  const me = figView = {list, from, off, total: all.length}, away = off ? 0 : figsToSort(true).length;
+  $("#sheet").classList.add("wide"); $("#sh-t").textContent = off ? "Schémas écartés" : "Trier les schémas"; $("#sh-m").textContent = `${from + 1} à ${from + list.length} sur ${all.length}`; $("#sh-b").style.whiteSpace = "normal"; $("#sh-b").scrollTop = 0;
+  $("#sh-b").innerHTML = `<div class="note">${off ? "Cliquez sur les schémas à rétablir." : "Cliquez sur les schémas utiles pour les garder. Les autres seront écartés : ils ne seront plus cités ni exportés. Les mots imprimés dessus restent dans le texte de l'accord."}${away ? ` <button class="link" id="figaway">Revoir les ${away} schéma(s) écarté(s)</button>` : ""}</div><div class="figgrid"></div>`;
+  for (const [i, c] of list.entries()){ const b = document.createElement("button"); b.className = "figpick"; b.dataset.i = i; b.setAttribute("aria-pressed", "false"); b.innerHTML = `<span class="ph">…</span><b></b><small>${esc(c.s.title)}, page ${c.n}</small>`; c.el = b; $("#sh-b .figgrid").append(b); }
+  drawFigs(); openSheet(); cropImages(list, (c, url) => { const i = new Image(); i.src = url; i.alt = `Schéma, ${c.s.title}, page ${c.n}`; c.el.querySelector(".ph")?.replaceWith(i); }, () => figView !== me);
+}
+function drawFigs(){
+  const v = figView, on = v.list.filter(c => c.on).length, rest = v.list.length - on;
+  for (const c of v.list){ c.el.setAttribute("aria-pressed", String(!!c.on)); c.el.querySelector("b").textContent = v.off ? (c.on ? "À rétablir" : "Écarté") : c.on ? "Gardé" : "À écarter"; }
+  $("#sh-a").innerHTML = (v.off ? `<button class="btn" id="figdo" ${on ? "" : "disabled"}>Rétablir ${on} schéma(s)</button>` : `<button class="btn" id="figdo">${rest ? `Écarter ${rest} schéma(s)${on ? `, garder ${on}` : ""}` : `Garder les ${on} schéma(s)`}</button>`) + (v.from + v.list.length < v.total ? `<button class="btn ghost" id="figskip">Voir les suivants sans rien changer</button>` : "");
+}
+async function applyFigs(){
+  const v = figView; if (!v || XC.busy) return; figView = null; closeSheet(); XC.stop = false; XC.files.forEach(f => URL.revokeObjectURL(f.url)); XC.files = []; $("#xfiles").innerHTML = "";
+  const by = new Map(); let n = 0, k = 0; for (const c of v.list) if (!v.off || c.on) by.has(c.id) ? by.get(c.id).push(c) : by.set(c.id, [c]);
+  try{
+    for (const [id, cs] of by){
+      await xshow(`Tri des schémas : accord ${++k}/${by.size}…`, k / by.size); await saving; const d = IDX.docs.get(id); if (!d) continue; const w = {ocr: {...d.ocr}, lay: d.lay}; let ch = 0;
+      for (const c of cs) if (editFigure(w, c.n, z => z.x === c.z.x && z.y === c.z.y, v.off ? {off: 0} : c.on ? {keep: 1} : {off: 1})){ if (v.off || !c.on){ n++; ch = 1; } }
+      await putDoc({...d, ocr: w.ocr, ...(w.lay && {lay: w.lay}), ...(ch && {stale: 1})}); if (ch) await (saving = saving.then(() => reindex(id)).catch(e => console.warn(id, e)));
+    }
+    XC.last = `${n} schéma(s) ${v.off ? "rétabli(s)" : "écarté(s)"}.`;
+  }catch(e){ XC.last = "⚠ Tri interrompu : " + (e.message || e); }
+  XC.busy = ""; drawDocs(); render(); if (!v.off && figsToSort().length) openFigs(0);
+}
 // Réponses : texte exact, "" si rien n'est à lire, null si le passage est illisible. Une ligne changée entre-temps n'est pas touchée
 const UNREADABLE = "[passage illisible]";
 async function importAnswers(files){
-  if (OCR.running || XC.busy) return; let hit = 0, fixed = 0, none = 0, lost = 0, skip = 0, drawn = 0; const errs = [], touched = new Set();
+  if (OCR.running || XC.busy) return; let hit = 0, fixed = 0, none = 0, lost = 0, skip = 0, drawn = 0, gone = 0, old1 = 0, tabbed = 0; const errs = [], touched = new Set();
   await xshow("Lecture des réponses…");
   for (const f of files) try{
     const j = JSON.parse(await f.text()); if (j.format !== "accords-ia-reponses" || !Array.isArray(j.items)) throw new Error("ce n'est pas un fichier de réponses");
     const by = new Map(); for (const it of j.items){ if (!Array.isArray(it.r) || !(it.a === null || typeof it.a === "string")) continue; for (const r of it.r){ const d = [...IDX.docs.values()].find(d => d.id === r[0] && (d.sha || "").startsWith(r[1])) || [...IDX.docs.values()].find(d => r[1] && (d.sha || "").startsWith(r[1])); if (!d){ skip++; continue; } if (!by.has(d.id)) by.set(d.id, []); by.get(d.id).push([r, it.a]); } }
     for (const [id, rs] of by){
       const d = IDX.docs.get(id), ocr = {...d.ocr}, open = {}, h0 = hit; let lay = d.lay;
-      for (const [[, , n, x, y, t], a] of rs){
+      const old = rs.filter(([r]) => r[5] === FIGREF).sort((p, q) => !!q[1]?.trim() - !!p[1]?.trim());   // descriptions d'abord
+      for (const [[, , n, x, y, t], a] of [...old, ...rs.filter(r => !old.includes(r))]){
         if (t === FIGREF){   // description d'un dessin : elle remplace sa ligne dans le texte
-          const o = ocr[n], own = o && !o.kept, at = z => z.k === "f" && z.x === x && z.y === y, z = (own ? o.z : lay?.[n])?.find(at); if (!z || !a || z.d){ skip++; continue; }
-          const v = a.replace(/\s+/g, " ").trim(), zs = (own ? o.z : lay[n]).map(q => q === z ? {...q, d: v} : q); hit++; drawn++;
-          if (!own){ lay = {...lay, [n]: zs}; continue; }
-          const k = o.z.filter(q => q.k === "f").indexOf(z); let i = -1; ocr[n] = {...o, z: zs, t: o.l ? o.t : o.t.split("\n").map(s => s.startsWith(FIG) && ++i === k ? figureText({...z, d: v}, [], n) : s).join("\n")}; if (o.l) open[n] ||= o.l.map(l => ({...l})); continue;
+          const w = {ocr, lay}, patch = a?.trim() ? {d: a.replace(/\s+/g, " ").trim()} : {off: 1}, zs = (ocr[n] && !ocr[n].kept ? ocr[n].z : lay?.[n]) || [], far = z => Math.hypot(z.x - x, z.y - y);
+          // le dessin a pu être mieux délimité depuis l'export : le plus proche sur la page, ou celui qui contient ce point
+          const free = zs.filter(z => z.k === "f" && !z.d && !z.off), z = a === null ? null : free.find(z => !far(z)) || free.filter(z => far(z) < 60 || (patch.d && x > z.x - 60 && x < z.x + z.w && y > z.y - 60 && y < z.y + z.h)).sort((p, q) => far(p) - far(q))[0];
+          if (!z){ if (a === null) skip++; else if (patch.off) old1++; else if (zs.some(z => z.k === "t" && x > z.x - 60 && x < z.x + z.w && y > z.y - 60 && y < z.y + z.h)) tabbed++; else skip++; continue; }
+          editFigure(w, n, q => q === z, patch);
+          lay = w.lay; hit++; a.trim() ? drawn++ : gone++; if (ocr[n]?.l) open[n] ||= ocr[n].l.map(l => ({...l})); continue;
         }
         if (ocr[n]?.l && !open[n]) open[n] = ocr[n].l.map(l => ({...l}));
         const l = open[n]?.find(l => l.x === x && l.y === y && l.t === t && l.s !== 1 && l.s !== 2 && !l.e); if (!l){ skip++; continue; }
@@ -2556,7 +2640,7 @@ async function importAnswers(files){
     }
   }catch(e){ errs.push(`${f.name} : ${e.message || e}`); }
   let i = 0; for (const id of touched){ await xshow(`Mise à jour de la recherche : accord ${++i}/${touched.size}…`, i / touched.size); await (saving = saving.then(() => reindex(id)).catch(e => console.warn(id, e))); }
-  XC.busy = ""; XC.last = (errs.length ? "⚠ " + errs.join(" · ") + " " : "") + `${hit} fragment(s) réglé(s) dans ${touched.size} accord(s) : ${fixed} corrigé(s), ${hit - fixed - none - lost - drawn} confirmé(s), ${none} sans texte, ${lost} illisible(s)${drawn ? `, ${drawn} schéma(s) décrit(s)` : ""}.` + (skip ? ` ${skip} ignoré(s), car déjà traités ou modifiés.` : "");
+  XC.busy = ""; XC.last = (errs.length ? "⚠ " + errs.join(" · ") + " " : "") + `${hit} fragment(s) réglé(s) dans ${touched.size} accord(s) : ${fixed} corrigé(s), ${hit - fixed - none - lost - drawn - gone} confirmé(s), ${none} sans texte, ${lost} illisible(s)${drawn ? `, ${drawn} schéma(s) décrit(s)` : ""}${gone ? `, ${gone} schéma(s) écarté(s)` : ""}.${old1 ? ` ${old1} schéma(s) sans intérêt déjà retiré(s).` : ""}${tabbed ? ` ${tabbed} schéma(s) désormais lu(s) comme de vrais tableaux.` : ""}` + (skip ? ` ${skip} ignoré(s), car déjà traités ou modifiés.` : "");
   drawDocs(); render();
 }
 
@@ -3179,8 +3263,8 @@ async function drawPage(){
   box.innerHTML = ""; box.appendChild(cv); box.scrollTop = 0;
 }
 /* Tableaux et dessins d'une page, et leur image découpée dans l'accord */
-const zonesAt = (d, n) => { const o = d?.ocr?.[n], own = o && !o.kept; return ((own ? o.z : d?.lay?.[n]) || []).map(z => ({...z, p: +n, geo: z.geo || (own ? o.geo : undefined)})); };
-const allZones = d => [...new Set([...Object.keys(d.ocr || {}), ...Object.keys(d.lay || {})])].flatMap(n => zonesAt(d, n));
+const zonesAt = (d, n, off) => { const o = d?.ocr?.[n], own = o && !o.kept; return ((own ? o.z : d?.lay?.[n]) || []).filter(z => !z.off === !off).map(z => ({...z, p: +n, geo: z.geo || (own ? o.geo : undefined)})); };
+const allZones = (d, off) => [...new Set([...Object.keys(d.ocr || {}), ...Object.keys(d.lay || {})])].flatMap(n => zonesAt(d, n, off));
 function tablesOf(d){ const z = allZones(d), t = z.filter(x => x.k === "t").length, f = z.length - t; return [t && `${t} tableau(x) en colonnes`, f && `${f} schéma(s) ou graphique(s)`].filter(Boolean).join(" · "); }
 function cropsFor(sources){
   const out = new Map(); for (const s of sources || []){ const d = IDX.docs.get(s.doc_id), t = flat(s.text); if (!d) continue;
@@ -3188,11 +3272,11 @@ function cropsFor(sources){
   return [...out.values()];
 }
 const cropCache = new Map();
-async function cropImages(list, show){   // une seule ouverture par accord
+async function cropImages(list, show, quit){   // une seule ouverture par accord
   const by = new Map(); for (const c of list) by.has(c.id) ? by.get(c.id).push(c) : by.set(c.id, [c]);
   for (const [id, cs] of by){
     let o = null; try{
-      for (const c of cs){ const key = `${id}:${c.n}:${c.z.x}:${c.z.y}:${c.z.w}`;
+      for (const c of cs){ if (quit?.()) return; const key = `${id}:${c.n}:${c.z.x}:${c.z.y}:${c.z.w}`;
         if (!cropCache.has(key)){
           o ||= await openPdf(await (await reqP(tx(["files"]).objectStore("files").get(id))).arrayBuffer()); const page = await o.pdf.getPage(c.n), cv = await straightPage(page, c.z.geo, 200), k = pxScale(page, 200) / pxScale(page), x = Math.max(0, c.z.x * k - 14), y = Math.max(0, c.z.y * k - 14), w = Math.min(cv.width - x, c.z.w * k + 28), h = Math.min(cv.height - y, c.z.h * k + 28), cut = document.createElement("canvas");
           cut.width = w; cut.height = h; cut.getContext("2d").drawImage(cv, x, y, w, h, 0, 0, w, h); free(cv); page.cleanup(); const b = await new Promise(r => cut.toBlob(r, "image/png")); free(cut); cropCache.set(key, URL.createObjectURL(b)); if (cropCache.size > 60){ const [old, url] = cropCache.entries().next().value; URL.revokeObjectURL(url); cropCache.delete(old); } }
@@ -3216,7 +3300,7 @@ function showExcerpt(s){
   openSheet();
 }
 function openSheet(){ $("#sheet").classList.add("on"); $("#sheetbg").classList.add("on"); }
-function closeSheet(){ wordTurn++; $("#sheet").classList.remove("on", "wide"); $("#sheetbg").classList.remove("on"); if (viewer){ viewer.task.destroy(); viewer = null; } if (fixer) closeFixer(); }
+function closeSheet(){ wordTurn++; $("#sheet").classList.remove("on", "wide"); $("#sheetbg").classList.remove("on"); if (viewer){ viewer.task.destroy(); viewer = null; } if (fixer) closeFixer(); figView = null; }
 
 /* ------------------------------------------------------------ accords */
 function drawDocs(){
@@ -3314,6 +3398,9 @@ $("#importreport").addEventListener("click", e => { const b = e.target.closest("
 });
 $("#ocrgo").onclick = () => runOcr([...IDX.docs.values()].filter(queueSize).map(d => d.id));
 $("#wordgo").onclick = openWords; $("#zonego").onclick = runZones; $("#figgo").onclick = exportFigures;
+$("#figsort").onclick = () => openFigs(0, !figsToSort().length);
+$("#sheet").addEventListener("click", e => { if (!figView) return; const b = e.target.closest(".figpick"), v = figView;
+  if (b){ const c = v.list[+b.dataset.i]; c.on = !c.on; drawFigs(); } else if (e.target.id === "figdo") applyFigs(); else if (e.target.id === "figskip") openFigs(v.from + FIGPAGE, v.off); else if (e.target.id === "figaway") openFigs(0, true); });
 $("#unsgo").onclick = () => openFixer([...IDX.docs.values()].filter(d => sum(unsure(d))).map(d => d.id), 0, false, UNSURE);
 $("#ctlgo").onclick = controlAll; $("#expgo").onclick = exportLots; $("#xstop").onclick = () => { XC.stop = true; };
 $("#susgo").onclick = () => runOcr([...IDX.docs.values()].filter(d => d.sus?.length).map(d => d.id), 0, "sus");

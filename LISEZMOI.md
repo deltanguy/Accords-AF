@@ -62,6 +62,9 @@ Elle est gratuite, sans abonnement, et n'a jamais besoin d'être réinstallée.
     schémas** cherche les tableaux et ne relit que les pages qui en contiennent. Vos corrections sont gardées.
   - Un graphique ou un schéma est signalé dans le texte. Son image s'affiche sous la réponse et dans l'extrait. L'IA de l'appli ne voit pas les
     images : **Exporter … schéma(s) pour Claude** permet de les faire décrire, puis **Importer les réponses** ajoute les descriptions.
+  - **Trier les schémas** les montre par planches de 60, dans l'ordre de l'export. Cliquez sur ceux à garder : les autres sont écartés, ne sont plus
+    cités ni exportés, et leurs mots imprimés restent dans le texte. Un schéma écarté peut être rétabli.
+  - Les signatures, logos et photos collés dans un PDF sont laissés de côté automatiquement.
   - **Voir les … passage(s) illisible(s) ou incertain(s)** liste ce qu'une réponse importée a déclaré illisible ou douteux (« [?] »).
   - « 1er » et les renvois de notes mal lus (« 1° janvier », « GK1o ») sont rétablis quand le contexte est sûr.
   - Les paraphes et signatures manuscrits sont retirés du texte. Les taches et symboles de graphique aussi. Les noms manuscrits lus près des signatures et les tout petits chiffres isolés restent dans le texte, sans être soumis à vérification. Une ligne sans mot reconnaissable (tampon, tache) est mise de côté. **Voir**, sous l'accord, permet de la corriger.
