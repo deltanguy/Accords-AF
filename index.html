@@ -342,6 +342,7 @@ async function openPdf(buf){
    rangée par rangée (« | a | b | »), chaque dessin est signalé par une ligne « [Schéma ou graphique…] ».
    Zone : {k: "t" tableau ou "f" figure, x, y, w, h (page redressée, 300 points par pouce), cols, rows, m: cases fusionnées, d: description importée} */
 const ZV = 1;   // version de ce repérage
+const ZN = 2;   // version de la recherche sur les pages scannées sans tableau trouvé
 const FIG = "[Schéma ou graphique", isRow = l => /^\|.*\|$/.test(l), isRule = l => /^\|(?: --- \|)+$/.test(l);
 const mid = l => [l.x + l.w / 2, l.y + l.h / 2], within = (z, l, p = 0) => { const [x, y] = mid(l); return x > z.x - p && x < z.x + z.w + p && y > z.y - p && y < z.y + z.h + p; };
 // Longs traits fins, horizontaux ou verticaux : {p: position, a, b: extrémités}
@@ -393,6 +394,7 @@ function findZones(im){
     const loose = Vs.filter(v => [v.a, v.b].some(e => e - y0 > 14 && y1 - e > 14 && !Hs.some(l => Math.abs(l.p - e) < 14 && v.p > l.a - 12 && v.p < l.b + 12))).length + Hs.filter(l => [l.a, l.b].some(e => e - x0 > 14 && x1 - e > 14 && !Vs.some(v => Math.abs(v.p - e) < 14 && l.p > v.a - 12 && l.p < v.b + 12))).length;
     let walls = 0, solid = 0; for (let r = 0; r <= R; r++) for (let c = 0; c <= C; c++){ if (c < C){ walls++; if (side(Hs, rows[r], cols[c], cols[c + 1]) > .5) solid++; } if (r < R){ walls++; if (side(Vs, cols[c], rows[r], rows[r + 1]) > .5) solid++; } }
     const grid = (frame[0] && frame[1]) || (frame[2] && frame[3]) || (C > 1 && R > 1 && solid > .6 * walls);
+    if (C < 1 || R < 1) continue;   // trait souligné ou barré de petits traits : aucune case
     if (C === 1 && R === 1 || (grid && C === 1)){ boxes.push(z); continue; }
     if (grid && (loose <= .4 * g.length || solid > .6 * walls)){
       const m = Array.from({length: R * C}, (_, i) => i), top = i => { while (m[i] !== i) i = m[i]; return i; }, join = (a, b) => { a = top(a); b = top(b); if (a < b) m[b] = a; else m[a] = b; };
@@ -504,7 +506,7 @@ const ruleXs = (z, l) => { const C = z.cols.length - 1, y = l.y + l.h / 2, r = z
 const cellText = ls => tidy(visualRows(ls).map(r => r.a.map(l => l.t).join(" ")).join("\n")).replace(/\s*\n\s*/g, " ").replace(/\|/g, "/").trim();
 // Écrit un tableau en lignes Markdown à partir des morceaux de texte situés dans ses cases ; "" si ce n'en est pas un
 function tableText(z, ls){
-  let C = z.cols.length - 1, R = z.rows.length - 1; const cell = Array.from({length: R * C}, () => []), id = (r, c) => z.m ? z.m[r * C + c] : r * C + c;
+  let C = z.cols.length - 1, R = z.rows.length - 1; if (C < 1 || R < 1) return ""; const cell = Array.from({length: R * C}, () => []), id = (r, c) => z.m ? z.m[r * C + c] : r * C + c;
   for (const l of ls.flatMap(l => cutLine(l, ruleXs(z, l)))){ const [x, y] = mid(l), at = (v, p) => Math.min(v.length - 2, Math.max(0, v.findLastIndex(q => q <= p))); cell[id(at(z.rows, y), at(z.cols, x))].push(l); }
   let T = [];
   for (let r = 0; r < R; r++){
@@ -520,7 +522,7 @@ function tableText(z, ls){
 }
 // Rangées de cases {k: identité, partagée par les cases fusionnées, t: texte} → lignes Markdown, ou "" si ce n'est pas un tableau
 function gridLines(T){
-  let C = T[0].length; T = T.filter(r => r.some(c => c.t)); const keep = Array.from({length: C}, (_, c) => c).filter(c => T.some(r => r[c].t && (!c || r[c].k !== r[c - 1].k))); T = T.map(r => keep.map(c => r[c])); C = keep.length;
+  if (!T.length) return ""; let C = T[0].length; T = T.filter(r => r.some(c => c.t)); const keep = Array.from({length: C}, (_, c) => c).filter(c => T.some(r => r[c].t && (!c || r[c].k !== r[c - 1].k))); T = T.map(r => keep.map(c => r[c])); C = keep.length;
   const full = r => new Set(r.map(c => c.k)).size === 1, title = []; while (T.length && full(T[0])) title.push(T.shift()[0].t);
   if (C < 2 || T.length < 2 || T.flat().filter((c, i, a) => c.t && a.findIndex(q => q.k === c.k) === i).length < 4) return "";
   let top = 1; while (top < Math.min(3, T.length - 1) && T[top - 1].some((c, i) => i && c.t && c.k === T[top - 1][i - 1].k)) top++;   // en-tête sur plusieurs rangées
@@ -1277,6 +1279,7 @@ function readerWorker(){
     if (im.zones){   // zones choisies d'une page déjà lue
       const found = []; for (const z of im.zones){ const x = Math.max(0, z.x | 0), y = Math.max(0, z.y | 0), w = Math.min(im.w - x, z.w | 0), h = Math.min(im.h - y, z.h | 0), g = new Uint8ClampedArray(w * h); for (let j = 0; j < h; j++) g.set(im.g.subarray((j + y) * im.w + x, (j + y) * im.w + x + w), j * w);
         for (const b of await findLines({w, h, g, k: 1280 / Math.min(im.w, im.h)})) found.push({...b, x: b.x + x, y: b.y + y}); }
+      if (found.length > 3 && found.filter(b => b.h > 1.5 * b.w).length > found.length / 2) return {sideways: true, lines: []};
       const lines = []; for (const b of splitBoxes(found, im.v)){ if (b.h > 2 * b.w && b.h > 60) continue; const r = await readLine(im, b); if (r.t && r.c >= 50) lines.push({...b, ...r}); }
       return {lines: lines.length ? order(lines, im.w).flatMap((r, i) => r.map(l => ({...l, r: i}))) : []};
     }
@@ -2107,7 +2110,7 @@ async function startReaders(n){
   try{
     for (let i = 0; i < n; i++){
       const w = new Worker(url); await ask(w, {init:{ort: ORT, det, rec, alphabet}});
-      out.push({read: im => { const g = im.g.slice(); return ask(w, {w: im.w, h: im.h, g, boxes: im.boxes}, [g.buffer]); }, terminate: () => w.terminate()});
+      out.push({read: im => { const g = im.g.slice(); return ask(w, {w: im.w, h: im.h, g, boxes: im.boxes, zones: im.zones, v: im.v}, [g.buffer]); }, terminate: () => w.terminate()});
     }
   }catch(e){ if (!out.length) throw e; }
   finally{ URL.revokeObjectURL(url); }
@@ -2168,11 +2171,11 @@ async function runOcr(ids, onlyPage = 0, lines = false){
             const prev = read[n];
             if (sus){   // la lecture qui a le plus de sens l'emporte ; la page n'est pas reproposée ensuite
               const D = await prepareWords(), was = prev?.t || old, better = !r.t || nonsense(was, D) + .03 < nonsense(r.t, D);
-              read[n] = {...(better ? prev || {t: old, c: 100, kept: true} : {t: r.t, c: r.c, v: READER, p: PASS, ink: INK, zv: ZV, ...(r.z && {z: r.z}), ...(r.l && {l: r.l}), ...(r.geo?.length && {geo: r.geo})}), ck: 1};
+              read[n] = {...(better ? prev || {t: old, c: 100, kept: true} : {t: r.t, c: r.c, v: READER, p: PASS, ink: INK, zv: ZN, ...(r.z && {z: r.z}), ...(r.l && {l: r.l}), ...(r.geo?.length && {geo: r.geo})}), ck: 1};
             }
             else if (keep) read[n] = {t: old, c: 100, kept: true};
             else if (prev?.t && wordStats(prev.t).common > wordStats(r.t).common) read[n] = {...prev, v: READER};
-            else read[n] = {t: r.t || old, c: r.blank ? 100 : r.t ? r.c : 0, v: READER, p: PASS, ink: INK, zv: ZV, ...(r.z && {z: r.z}), ...(r.l && {l: r.l}), ...(r.geo?.length && {geo: r.geo})};
+            else read[n] = {t: r.t || old, c: r.blank ? 100 : r.t ? r.c : 0, v: READER, p: PASS, ink: INK, zv: ZN, ...(r.z && {z: r.z}), ...(r.l && {l: r.l}), ...(r.geo?.length && {geo: r.geo})};
             if (onlyPage && keep) errs.push("le texte déjà présent est meilleur que la nouvelle lecture, il est conservé");
             count++; $("#ocrbar").style.width = 100 * count / total + "%"; await keepSafe();
           }
@@ -2193,17 +2196,25 @@ async function runOcr(ids, onlyPage = 0, lines = false){
 }
 /* Pages lues avant le repérage des tableaux : leurs traits sont cherchés sur une image réduite, sans relire le texte.
    Seules les zones trouvées sont relues, pour placer chaque valeur dans sa case. Le texte déjà vérifié ou corrigé l'emporte. */
-const unzoned = d => d.type === "pdf" ? Object.keys(d.ocr || {}).map(Number).filter(n => !d.ocr[n].kept && d.ocr[n].t && (d.ocr[n].zv || 0) < ZV) : [];
-// Morceaux d'encre rangée par rangée : suffit pour deviner des colonnes alignées sans lire
+const unzoned = d => d.type === "pdf" ? Object.keys(d.ocr || {}).map(Number).filter(n => !d.ocr[n].kept && d.ocr[n].t && !d.ocr[n].z?.length && (d.ocr[n].zv || 0) < ZN) : [];
+// Mots repérés à l'encre, chacun à sa hauteur : suffit pour deviner des colonnes alignées sans lire
 function inkBlocks({w, h, g}, zs){
-  const on = (x, y) => g[y * w + x] < 140, busy = Array.from({length: h}, (_, y) => zs.some(z => y > z.y && y < z.y + z.h)), out = []; let y0 = -1;
-  for (let y = 0; y <= h; y++){
-    let n = 0; if (y < h && !busy[y]) for (let x = 4; x < w - 4; x++) if (on(x, y)) n++;
-    if (n > 5){ if (y0 < 0) y0 = y; continue; }
-    if (y0 >= 0 && y - y0 > 7 && y - y0 < 60){ let a = -1, last = -9; for (let x = 0; x <= w; x++){ let k = 0; if (x < w) for (let q = y0; q < y; q++) if (on(x, q)) k++; if (k > 1){ if (a < 0) a = x; last = x; } else if (a >= 0 && x - last > 6){ if (last - a > 3) out.push({x: a, y: y0, w: last - a + 1, h: y - y0, t: "00000"}); a = -1; } } }
-    y0 = -1;
+  const up = [], box = [], root = i => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; }; let prev = [];
+  for (let y = 0; y < h; y++){
+    const cur = [], skip = zs.filter(z => y > z.y && y < z.y + z.h);
+    for (let x = 4; x < w - 4; x++){
+      if (g[y * w + x] >= 140 || skip.some(z => x > z.x && x < z.x + z.w)) continue;
+      const r = cur.at(-1); if (r && x - r.b <= 6) r.b = x; else cur.push({a: x, b: x, i: -1});
+    }
+    let k = 0;
+    for (const r of cur){
+      while (k < prev.length && prev[k].b < r.a) k++;
+      for (let q = k; q < prev.length && prev[q].a <= r.b; q++){ const j = root(prev[q].i); if (r.i < 0) r.i = j; else if (r.i !== j){ const o = box[j], m = box[r.i]; m.a = Math.min(m.a, o.a); m.b = Math.max(m.b, o.b); m.y = Math.min(m.y, o.y); m.z = Math.max(m.z, o.z); up[j] = r.i; box[j] = null; } }
+      if (r.i < 0){ r.i = up.length; up.push(r.i); box.push({a: r.a, b: r.b, y, z: y}); } else { const m = box[r.i]; m.a = Math.min(m.a, r.a); m.b = Math.max(m.b, r.b); m.z = y; }
+    }
+    prev = cur;
   }
-  return out;
+  return box.filter(o => o && o.z - o.y > 7 && o.z - o.y < 60 && o.b - o.a > 3).map(o => ({x: o.a, y: o.y, w: o.b - o.a + 1, h: o.z - o.y + 1, t: "00000"}));
 }
 const alikeness = (a, b) => { const m = Math.max(a.length, b.length); return !m || Math.abs(a.length - b.length) > .4 * m ? 0 : 1 - distance(a, b) / m; };
 // Remplace dans le texte d'une page les lignes d'un tableau ou d'un dessin par leur nouvelle écriture. ls : lignes relues dans ces zones
@@ -2222,8 +2233,8 @@ function weave(text, zs, ls, h, n){
   }
   const out = []; for (let i = 0; i <= T.length; i++){ out.push(...(put.get(i) || [])); if (i < T.length && !gone.has(i)) out.push(T[i]); } return out.join("\n");
 }
-async function zonePage(reader, page, o){
-  const n = page.pageNumber, cv = await straightPage(page, o.geo, 150), k = pxScale(page) / pxScale(page, 150), im = flatten(toGray(cv)), S = v => Math.round(v * k); free(cv); im.th = 200; if (im.blank) return {...o, zv: ZV};
+async function zonePage(reader, page, o, turnedBy){
+  const n = page.pageNumber, cv = await straightPage(page, o.geo, 150), k = pxScale(page) / pxScale(page, 150), im = flatten(toGray(cv)), S = v => Math.round(v * k); free(cv); im.th = 200; if (im.blank) return {...o, zv: ZN};
   const grow = z => ({...z, x: S(z.x), y: S(z.y), w: S(z.w), h: S(z.h), ...(z.cols && {cols: z.cols.map(S), rows: z.rows.map(S)})}), small = findZones(im), zs = small.map(grow), big = async () => { const c = await straightPage(page, o.geo), g = flatten(toGray(c)); free(c); return g; };
   if (o.l){
     const wide = []; for (const z of zs) if (z.k === "t") for (const l of o.l) if (inText(l) && within(z, l)){ const xs = ruleXs(z, l).filter(x => x > l.x + .5 * l.h && x < l.x + l.w - .5 * l.h); if (xs.length) wide.push({l, e: [l.x, ...xs, l.x + l.w]}); }
@@ -2232,15 +2243,21 @@ async function zonePage(reader, page, o){
       const boxes = wide.flatMap(({l, e}) => e.slice(1).map((x, i) => ({x: e[i] + (i ? 6 : 0), y: l.y, w: x - e[i] - (i ? 6 : 0) - (i + 2 < e.length ? 6 : 0), h: l.h}))), r = await (await reader()).read({...await big(), boxes}); let i = 0;
       const cut = new Map(wide.map(({l, e}) => [l, e.slice(1).map(() => { const b = boxes[i], t = r.lines[i++].t; return [Math.round(b.x), Math.round(b.w), t]; })])); l = o.l.map(x => cut.has(x) ? {...x, k: cut.get(x)} : x);
     }
-    const z = pageZones(null, l, n, zs); return z.length ? {...o, l, z, zv: ZV, t: composeText(l, z)} : {...o, zv: ZV};
+    const z = pageZones(null, l, n, zs); return z.length ? {...o, l, z, zv: ZN, t: composeText(l, z)} : {...o, zv: ZN};
   }
-  const guess = alignedZones(inkBlocks(im, small)).map(z => grow({...z, x: z.x - 12, y: z.y - 45, w: z.w + 24, h: z.h + 55})); if (!zs.length && !guess.length) return {...o, zv: ZV};
-  const r = await (await reader()).read({...await big(), zones: [...zs.map(z => ({x: z.x - 10, y: z.y - 10, w: z.w + 20, h: z.h + 20})), ...guess], v: cellCuts(zs)}), z = pageZones(null, r.lines, n, zs);
-  return z.length ? {...o, z, zv: ZV, t: weave(o.t, z, r.lines, S(im.h), n)} : {...o, zv: ZV};
+  const guess = alignedZones(inkBlocks(im, small)).length; if (!zs.length && !guess) return {...o, zv: ZN};   // colonnes sans traits : leurs limites sont incertaines, la page est relue en entier
+  const pg = await big(), r = await (await reader()).read({...pg, zones: guess ? [{x: 0, y: 0, w: pg.w, h: pg.h}] : zs.map(z => ({x: z.x - 10, y: z.y - 10, w: z.w + 20, h: z.h + 20})), v: cellCuts(zs)}), z = pageZones(null, r.lines, n, zs);
+  if (r.sideways){   // tableau couché : essayé dans les deux sens, le mieux lu est gardé ; sinon la page reste telle quelle
+    if (turnedBy) return {...o, zv: ZN}; let best = null;
+    for (const a of [90, 270]){ const q = await zonePage(reader, page, {...o, geo: [...(o.geo || []), a]}, a); if (q.z && q.sure > (best?.sure || 0)) best = q; }
+    if (!best) return {...o, zv: ZN}; const {sure, ...q} = best; return q;
+  }
+  const sure = turnedBy && r.lines.reduce((a, l) => a + (l.c >= 85 ? l.t.length : -l.t.length), 0);
+  return z.length ? {...o, z, zv: ZN, t: weave(o.t, z, r.lines, S(im.h), n), ...(turnedBy && {sure})} : {...o, zv: ZN};
 }
 async function runZones(){
   if (OCR.running || OCR.checking || XC.busy) return; if (fixer) closeSheet();
-  const ids = [...IDX.docs.values()].filter(d => unzoned(d).length).map(d => d.id), total = ids.reduce((a, id) => a + unzoned(IDX.docs.get(id)).length, 0); let count = 0, tabs = 0, figs = 0, changed = 0, lock = null; const errs = [], pool = [], t0 = performance.now();
+  const ids = [...IDX.docs.values()].filter(d => unzoned(d).length).map(d => d.id), total = ids.reduce((a, id) => a + unzoned(IDX.docs.get(id)).length, 0); let count = 0, tabs = 0, figs = 0, changed = 0, bad = 0, lock = null; const errs = [], pool = [], t0 = performance.now();
   OCR.running = true; OCR.stop = false; $("#ocrstop").disabled = false; drawDocs(); $("#ocrbar").style.width = "0"; $("#ocrmsg").textContent = "Recherche des tableaux et des schémas…";
   try{
     lock = await navigator.wakeLock?.request("screen").catch(() => null); const lanes = navigator.maxTouchPoints > 1 ? 1 : Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 2) - 2));
@@ -2249,15 +2266,18 @@ async function runZones(){
       try{
         o = await openPdf(await (await reqP(tx(["files"]).objectStore("files").get(id))).arrayBuffer()); const queue = unzoned(d), found = {};
         await Promise.all(Array.from({length: lanes}, async (_, k) => { while (queue.length && !OCR.stop){
-          const n = queue.shift(), page = await o.pdf.getPage(n); found[n] = await zonePage(() => pool[k] ||= startReaders(1).then(r => r[0]), page, d.ocr[n]); page.cleanup(); count++; await new Promise(r => setTimeout(r));
+          const n = queue.shift(); count++;
+          try{ const page = await o.pdf.getPage(n); found[n] = await zonePage(() => pool[k] ||= startReaders(1).then(r => r[0]), page, d.ocr[n]); page.cleanup(); }
+          catch(e){ console.warn(d.name, n, e); bad++; errs.push(`${d.title}, page ${n} : ${e.message || e}`); }   // cette page garde son texte, les autres continuent
+          await new Promise(r => setTimeout(r));
           const m = Math.ceil((performance.now() - t0) / count * (total - count) / 6e4); $("#ocrbar").style.width = 100 * count / total + "%"; $("#ocrmsg").textContent = `Tableaux et schémas, page ${count}/${total}${count > 9 ? ` · encore ${m < 60 ? m + " min" : Math.floor(m / 60) + " h " + String(m % 60).padStart(2, "0")} environ` : ""} : ${d.title}. ${tabs} tableau(x) et ${figs} schéma(s) trouvés.`;
-          for (const z of found[n].z || []) z.k === "t" ? tabs++ : figs++; } }));
+          for (const z of found[n]?.z || []) z.k === "t" ? tabs++ : figs++; } }));
         const cur = IDX.docs.get(id); if (!cur) continue; const ch = Object.keys(found).some(n => found[n].t !== d.ocr[n].t); await putDoc({...cur, ocr: {...cur.ocr, ...found}, ...(ch && {stale: 1})}); if (ch){ changed++; await reindex(id); }
       }catch(e){ console.warn(d.name, e); errs.push(`${d.title} : ${e.message || e}`); } finally{ if (o) await o.task.destroy(); }
     }
   }catch(e){ errs.push(e.message || String(e)); }
   for (const p of pool) if (p) p.then(w => w.terminate(), () => {}); lock?.release(); OCR.running = false;
-  OCR.last = (errs.length ? "⚠ " + errs.slice(0, 5).join(" · ") + " " : "") + `${OCR.stop ? "Recherche arrêtée, elle reprendra où elle en était : " : ""}${count} page(s) examinée(s), ${tabs} tableau(x) et ${figs} schéma(s) ou graphique(s) trouvés dans ${changed} accord(s).`; drawDocs(); render();
+  OCR.last = (errs.length ? "⚠ " + errs.slice(0, 5).join(" · ") + " " : "") + `${OCR.stop ? "Recherche arrêtée, elle reprendra où elle en était : " : ""}${count} page(s) examinée(s)${bad ? `, dont ${bad} en erreur, laissée(s) telle(s) quelle(s)` : ""}, ${tabs} tableau(x) et ${figs} schéma(s) ou graphique(s) trouvés dans ${changed} accord(s).`; drawDocs(); render();
 }
 // Accords importés avant cette version : repère une fois pour toutes leurs pages illisibles
 const misnamed = d => Object.values(d.ocr || {}).some(o => o.l?.some(l => l.s === 3 && l.o && !l.e && SIGNER.test(l.o)));
@@ -2358,7 +2378,7 @@ function drawOcrBox(){
   $("#ocrgo").textContent = again === n ? `Relire les ${n} page(s) peu fiables` : `Lire les ${n} page(s) restantes`;
   $("#linego").textContent = `Revoir ${late} ligne(s) douteuse(s) à l'image`;
   $("#ocrmsg").textContent = OCR.checking || [OCR.last, fresh.length ? `${fresh.length} accord(s) contiennent des pages sans texte lisible.` : "",
-    zn ? "Les pages lues avant cette version peuvent contenir des tableaux dont les colonnes ont été perdues. Leur recherche ne relit que les tableaux." : "",
+    zn ? "Les pages lues avant cette version peuvent contenir des tableaux dont les colonnes ont été perdues. Leur recherche ne relit que les pages qui en contiennent." : "",
     late ? `${late} ligne(s) douteuse(s) peuvent être revues à l'image, sans relire les pages.` : "",
     again ? `${again} page(s) mal lue(s) par l'ancien lecteur seront relues.` : "", n ? "La lecture se fait sur cet appareil, rien n'est envoyé." : ""].filter(Boolean).join(" ");
 }
