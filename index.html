@@ -3570,7 +3570,7 @@ function examCards(){
     if (a.err) return [...out, line("Erreur technique : l'IA n'a pas répondu.")].join("\n");
     out.push(line(`Contrôle raté : ${CHECKS.filter(([k]) => x.ok?.[k] === false).map(c => c[3]).join(", ")}`));
     out.push(line(`Passages : ${a.seen || 0} lus dans ${a.seenDocs || 0} texte(s), ${a.sources.length} cités${x.good === undefined ? "" : `, dont ${x.good} sur le sujet`}`));
-    const more = [...many(a.unknown?.length, "chiffre(s) absent(s) des textes cités"), ...many(a.sources.filter(s => s.bad?.length).length, "passage(s) mal lu(s)"), ...many(a.sources.filter(expired).length, "passage(s) d'un texte expiré"), ...many(a.missing?.length, "texte(s) avec des pages non lues"), ...many(+/Réponse coupée/.test(a.content), "réponse coupée")];
+    const more = [...many(a.unknown?.length, "chiffre(s) absent(s) des textes cités"), ...many(a.sources.filter(s => s.bad?.length).length, "passage(s) mal lu(s)"), ...many(a.sources.filter(expired).length, "passage(s) d'un texte expiré"), ...many(a.missing?.length, "texte(s) avec des pages non lues"), ...many(a.strange?.length, "avion(s) absent(s) de la question"), ...many(+/Réponse coupée/.test(a.content), "réponse coupée")];
     if (more.length) out.push(line(`Relevé par l'appli : ${more.join(", ")}`));
     const st = a.stats;   // comptes tenus par l'appli pendant la réponse ; absents si rien n'a été trouvé
     if (st?.needs) out.push(line(`Informations : ${st.needs} cherchées, ${st.found || 0} trouvées, ${st.missing || 0} manquantes${st.sums ? ` ; calculs refaits : ${st.sums}, dont ${st.fixed || 0} corrigés` : ""}`));
