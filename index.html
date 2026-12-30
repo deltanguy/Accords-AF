@@ -298,14 +298,14 @@ function stem(w){
 }
 function tokens(text){
   const out = [];
-  for (const w of norm(text).match(/[a-z0-9]+/g) || []) if (w.length > 1 && !STOP.has(w)) out.push(stem(w));
+  for (const w of norm(text).replace(/\b[a-z](?:\.[a-z])+\b/g, m => m.replace(/\./g, "")).match(/[a-z0-9]+/g) || []) if (w.length > 1 && !STOP.has(w)) out.push(stem(w));
   return out;
 }
 const SYNONYMES = {
   rtt:"jours repos reduction temps travail", teletravail:"distance domicile teletravaille",
   mutuelle:"frais sante complementaire prevoyance", prevoyance:"incapacite invalidite deces garanties",
   conge:"conges absence autorisation", vacance:"conges payes", prime:"gratification indemnite bonus",
-  salaire:"remuneration salaire base", augmentation:"revalorisation remuneration negociation annuelle",
+  salaire:"remuneration traitement fixe minimum garanti grille prime", paie:"remuneration bulletin versement", cadet:"cadets filiere eleves pilotes embauche", mga:"minimum garanti annuel mensuel activite garantie remuneration", augmentation:"revalorisation remuneration negociation annuelle",
   nao:"negociation annuelle obligatoire salaires", astreinte:"intervention disponibilite indemnisation",
   supplementaire:"heures supplementaires majoration contingent", forfait:"forfait jours cadres autonomie",
   horaire:"duree travail horaires", dimanche:"travail dominical majoration repos compensateur",
@@ -325,6 +325,28 @@ const SYNONYMES = {
   simulateur:"entrainement controle simulateur", qualification:"qualification type stage formation",
   deconnexion:"droit deconnexion", harcelement:"harcelement prevention risques psychosociaux",
 };
+/* Sigles expliqués dans les accords eux-mêmes : « Minimum Garanti Annuel (MGA) » ou « MGA (Minimum Garanti Annuel) » */
+let sigCache = null;
+function sigles(){
+  if (sigCache) return sigCache;
+  const all = new Map(), SMALL_W = /^(?:de|du|des|d|la|le|les|l|et|a|au|aux|en|pour|par|sur)$/;
+  const fit = (words, sig) => {   // les initiales des derniers mots doivent donner le sigle
+    let k = sig.length - 1, i = words.length - 1;
+    for (; i >= 0 && k >= 0; i--){ const w = norm(words[i]); if (w[0] === sig[k]) k--; else if (!SMALL_W.test(w)) return ""; }
+    return k < 0 ? words.slice(i + 1).join(" ") : "";
+  };
+  const add = (raw, words) => { const sig = norm(raw).replace(/\./g, ""), long = fit(words, sig); if (!long || sig.length < 2) return; const m = all.get(sig) || all.set(sig, new Map()).get(sig), k = norm(long); m.set(k, [(m.get(k)?.[0] || 0) + 1, long]); };
+  const W = t => t.match(/[\p{L}]+/gu) || [];
+  for (const c of IDX.chunks.values()) if (c.text.includes("(")){
+    for (const m of c.text.matchAll(/([^()|\n]{8,110})\(\s*[«"]?\s*([A-Z](?:\.?[A-Z]){1,6})\.?\s*[»"]?\s*\)/g)) add(m[2], W(m[1]));
+    for (const m of c.text.matchAll(/(?<![\p{L}.])([A-Z](?:\.?[A-Z]){1,6})\.?\s*\(([^()\n]{8,90})\)/gu)) add(m[1], W(m[2]));
+  }
+  return sigCache = new Map([...all].map(([k, m]) => [k, [...m.values()].sort((a, b) => b[0] - a[0])[0][1]]));
+}
+const siglesIn = q => { const words = new Set(norm(q).replace(/\b[a-z](?:\.[a-z])+\b/g, m => m.replace(/\./g, "")).match(/[a-z]+/g) || []); return [...sigles()].filter(([k]) => words.has(k) && !STOP.has(k)); };
+// Mots de conversation : ils ne disent rien du sujet et font remonter des textes au hasard
+const CHAT = new Set("bonjour merci svp plait voudrais voudrai aimerais aimerai souhaite souhaiterais savoir connaitre comprendre explique expliquer expliquez moi dis dire dit question sujet concernant concerne propos suis serai serais etais sera seront sont vais va aller aurai aurais aura avais avait est-ce estce quoi pourquoi parce puis puisse pouvez pourrais pourrait passe arrive actuellement aujourd hui maintenant exactement precisement vraiment toujours jamais quelqu chose chaque autre autres comme afin etant".split(" "));
+const plain = q => q.replace(/[\p{L}\p{N}]+/gu, w => CHAT.has(norm(w)) ? " " : w);
 function expandQuery(q){
   const n = norm(q), extra = [];
   for (const [k, v] of Object.entries(SYNONYMES)) if (new RegExp("\\b" + k).test(n)) extra.push(v);
@@ -921,7 +943,7 @@ function snippet(text, stems, width = 320){
    Dans une même famille, le document le plus ancien est le socle ; les plus récents le modifient ou le complètent.
    Le lien est déduit du texte, et l'utilisateur peut toujours le corriger (doc.link : absent = automatique, 0 = aucun). */
 let famCache = null, artCache = new Map(), chgCache = new Map();
-function resetLinks(){ docCache = null; endCache = new Map(); nearCache = famCache = null; artCache = new Map(); chgCache = new Map(); }
+function resetLinks(){ docCache = null; endCache = new Map(); nearCache = famCache = null; sigCache = null; artCache = new Map(); chgCache = new Map(); }
 let docCache = null, endCache = new Map();
 const byDoc = () => { if (docCache) return docCache; const m = docCache = new Map(); for (const c of IDX.chunks.values()) m.has(c.doc_id) ? m.get(c.doc_id).push(c) : m.set(c.doc_id, [c]);
   for (const a of m.values()) a.sort((x, y) => x.seq - y.seq); return m; };
@@ -1098,10 +1120,12 @@ function familyState(d){
 }
 
 /* ------------------------------------------------------------ chargement / import */
+// Accents perdus dans certains noms de fichiers (« sign\uFFFD le 19 d\uFFFDcembre »)
+const healTitle = t => !t?.includes("\uFFFD") ? t : t.replace(/(^|\s)\uFFFD+(?=\s)/g, "$1à").replace(/ao\uFFFD+t/gi, "août").replace(/(r|mod|syst|probl|bar|tr|apr|compl|derni|premi|mani|mati|carri|gr)\uFFFD+(?=(?:gle|le|me|te|re|ve|s)s?\b)/gi, "$1è").replace(/\uFFFD+/g, "é");
 async function loadAll(){
   const t = tx(["docs", "chunks"]);
   const docs = await reqP(t.objectStore("docs").getAll());
-  docs.forEach(d => IDX.docs.set(d.id, d));
+  docs.forEach(d => IDX.docs.set(d.id, d.title?.includes("\uFFFD") ? {...d, title:healTitle(d.title)} : d));
   const chunks = await reqP(t.objectStore("chunks").getAll());
   chunks.forEach(indexChunk); finishIndex(); indexNotes();
 }
@@ -1119,7 +1143,7 @@ async function importFile(file){
   // même nom mais contenu différent : les deux sont gardés, l'utilisateur tranche
   const homonym = all.find(d => d.name === name);
   const pages = ext === "pdf" ? await pdfPages(buf) : ext === "docx" ? await docxPages(buf) : txtPages(buf);
-  const doc = {name, title: cleanTitle(name), sha: digest, size: buf.byteLength, type: ext, added: Date.now()};
+  const doc = {name, title: healTitle(cleanTitle(name)), sha: digest, size: buf.byteLength, type: ext, added: Date.now()};
   const t = tx(["docs", "files"], "readwrite");
   doc.id = await reqP(t.objectStore("docs").add(doc));
   t.objectStore("files").put(new Blob([buf], {type: file.type || (ext === "pdf" ? "application/pdf" : "application/octet-stream")}), doc.id);
@@ -2750,22 +2774,78 @@ function toSources(found, queries){
 }
 
 /* Recherche approfondie : plusieurs angles, fiches de l'IA, article entier, et pour chaque avenant l'article d'origine */
-function research(queries, budget){
-  const score = new Map(), add = (id, v) => score.set(id, (score.get(id) || 0) + v), top = new Map();
+// queries : [texte, poids] ; renvoie les passages les mieux placés, sans juger encore s'ils répondent
+const memo = new Map(), ranked = q => { let r = memo.get(q); if (!r) memo.set(q, r = rank(IDX, [q])); return r; };   // vidé à chaque question
+function candidates(queries, limit){
+  const score = new Map(), add = (id, v) => score.set(id, (score.get(id) || 0) + v);
   if (NOTES.stale) indexNotes();
-  queries.forEach((q, i) => {
-    const r = rank(IDX, [q]).slice(0, 40), w = i === 0 ? 2.5 : 1;
-    r.forEach(([id, v], k) => { if (v > r[0][1] * .3){ add(id, w / (8 + k)); if (i === 0) top.set(id, v); } });
+  queries.forEach(([q, w]) => {
+    const full = ranked(q), r = full.slice(0, 40);
+    r.forEach(([id, v], k) => { if (v > r[0][1] * .3)add(id, w / (8 + k)); });
     rank(NOTES, [q]).slice(0, 6).forEach(([key], k) => {   // la fiche mène au passage du texte, seul cité
-      const {ids} = NOTES.chunks.get(key), best = r.find(([id]) => ids.has(id)); if (best) add(best[0], w * .8 / (8 + k)); });
+      const {ids} = NOTES.chunks.get(key), best = full.find(([id]) => ids.has(id)); if (best) add(best[0], w * .8 / (8 + k)); });
   });
-  const order = [...score].sort((a, b) => b[1] - a[1]), all = byDoc(), per = new Map(), picks = [];
+  const order = [...score].sort((a, b) => b[1] - a[1]), per = new Map(), picks = [];
   for (const [id, v] of order){
-    if (v < order[0][1] * .22 || picks.length >= 16) break;
+    if (picks.length >= limit) break;
     const c = IDX.chunks.get(id), n = per.get(c.doc_id) || 0; if (n >= 6) continue;
     per.set(c.doc_id, n + 1); picks.push(c);
   }
-  const wide = [], push = x => { if (x && !wide.includes(x)) wide.push(x); };
+  return picks;
+}
+/* Quand les mots de la question ne mènent à rien, l'IA choisit les accords d'après leur titre, comme on parcourt un sommaire */
+const SHELF = `Voici la liste des accords collectifs d'une compagnie aérienne. Un pilote pose une question. Choisis les accords qui ont le plus de chances de contenir la réponse, d'après leur titre et leur objet : d'abord les textes de base qui traitent du thème (rémunération, congés, repos, carrière…), puis ceux qui visent la situation du pilote. Réponds uniquement par leurs numéros, 6 au plus, séparés par des virgules, le plus probable d'abord.`;
+async function pickDocs(question, queries){
+  const best = new Map(); queries.forEach(([q, w]) => ranked(q).slice(0, 400).forEach(([id], k) => { const d = IDX.chunks.get(id).doc_id; best.set(d, Math.max(best.get(d) || 0, w / (8 + k))); }));
+  queries.forEach(([q, w]) => rank(NOTES, [q]).slice(0, 60).forEach(([key], k) => { const d = +key.split(":")[0]; best.set(d, (best.get(d) || 0) + w / (8 + k)); }));
+  const docs = [...IDX.docs.values()].filter(d => byDoc().get(d.id)?.length).sort((a, b) => gone(a) - gone(b) || (best.get(b.id) || 0) - (best.get(a.id) || 0));
+  const line = d => `${d.title.slice(0, 110)}${d.date ? ` (${d.date.slice(0, 4)})` : ""}${d.card ? ` : ${(/Objet\s*:\s*([^\n]+)/i.exec(cardOf(d))?.[1] || "").slice(0, 110)}` : ""}`;
+  for (let size = (AI.ctx - 700) * 2.6; ; size *= .7){
+    let n = 0, room = size; while (n < docs.length && room > 0) room -= line(docs[n++]).length + 6;
+    const list = docs.slice(0, n);
+    try{ const t = await complete([{role:"system", content:SHELF}, {role:"user", content:`${list.map((d, i) => `${i + 1}. ${line(d)}`).join("\n")}\n\n=====\nQuestion : ${question}\nNuméros :`}], 40, 0);
+      return [...new Set((t.match(/\d+/g) || []).map(x => list[x - 1]?.id).filter(Boolean))].slice(0, 6); }
+    catch(e){ if (!tooLong(e) || size < 2000) throw e; }
+  }
+}
+function inDocs(ids, queries, skip, limit){   // les meilleurs passages de ces accords, à tour de rôle
+  const score = new Map(); queries.forEach(([q, w]) => { let k = 0; for (const [id] of ranked(q)) if (ids.includes(IDX.chunks.get(id).doc_id)) score.set(id, (score.get(id) || 0) + w / (8 + k++)); });
+  const per = ids.map(d => [...score].filter(([id]) => IDX.chunks.get(id).doc_id === d && !skip.has(id)).sort((a, b) => b[1] - a[1]).map(([id]) => IDX.chunks.get(id))), out = [];
+  for (let k = 0; out.length < limit && per.some(l => l[k]); k++) for (const l of per) if (l[k] && out.length < limit) out.push(l[k]);
+  return out;
+}
+/* Tri des passages par l'IA : des mots communs ne suffisent pas, le passage doit traiter la question. Rend les passages utiles, les meilleurs d'abord. */
+function gather(needs, base, skip, limit){
+  const lists = needs.map(n => candidates([[n.words, 2], [n.what, 1], ...base], limit).filter(c => !skip.has(c.id))), out = [];
+  for (let k = 0; out.length < limit && lists.some(l => l[k]); k++) for (const l of lists) if (l[k] && !out.includes(l[k]) && out.length < limit) out.push(l[k]);
+  return out;
+}
+const SORT = `Tu es documentaliste. Tu reçois des passages numérotés d'accords collectifs d'une compagnie aérienne, puis les informations à trouver pour répondre à un pilote, repérées par une lettre. Pour chaque information, écris les numéros des passages qui la donnent ou qui en fixent une règle, une valeur ou une condition, le plus utile d'abord, 5 au plus. Écris 0 si aucun passage n'en parle.
+Un tableau de valeurs compte. Ne retiens pas un passage qui vise un autre sujet ou un autre personnel que les pilotes, même si des mots sont communs. Un passage peut servir à plusieurs informations.
+Réponds uniquement par une ligne par information, par exemple :
+A : 3, 7
+B : 0`;
+function extract(text, stems, width){   // la partie du passage où les mots cherchés sont les plus serrés
+  if (text.length <= width) return text;
+  const at = [...text.matchAll(/[\p{L}\p{N}]+/gu)].filter(m => stems.has(stem(norm(m[0])))).map(m => m.index); let best = 0, n = -1;
+  for (const i of [0, ...at]){ const from = Math.max(0, Math.min(i - 60, text.length - width)), k = at.filter(x => x >= from && x < from + width).length; if (k > n){ n = k; best = from; } }
+  return (best ? "…" : "") + text.slice(best, best + width) + "…";
+}
+async function sortPassages(question, list, needs){
+  const stems = new Set([question, ...needs.flatMap(n => [n.what, n.words])].flatMap(tokens));
+  for (let n = list.length, width = 600; ; n = Math.ceil(n * .7), width = 420){
+    const part = list.slice(0, n), body = part.map((c, i) => `[${i + 1}] ${IDX.docs.get(c.doc_id).title} · ${c.article}\n${extract(c.text, stems, width)}`).join("\n\n");
+    try{
+      const t = await complete([{role:"system", content:SORT}, {role:"user", content:`${body}\n\n=====\nQuestion du pilote : ${question}\nInformations à trouver :\n${needs.map(n => `${n.id} : ${n.what}`).join("\n")}\n\nNuméros des passages :`}], needs.length * 24 + 20, 0), hits = new Map(); let read = 0;
+      for (const m of t.matchAll(/^\W*([A-F])\b\s*[:=–-]([^\n]*)/gm)) if (needs.some(n => n.id === m[1])){ read++; (m[2].match(/\d+/g) || []).slice(0, 6).forEach((x, k) => { const c = part[x - 1]; if (!c) return; const h = hits.get(c) || hits.set(c, {c, ids:[], at:9}).get(c); if (!h.ids.includes(m[1])) h.ids.push(m[1]); h.at = Math.min(h.at, k); }); }
+      if (!read) return null;   // réponse inutilisable : on garde l'ordre de la recherche
+      return [...hits.values()].sort((a, b) => a.at - b.at);
+    }catch(e){ if (!tooLong(e) || n < 5) throw e; }
+  }
+}
+// Complète les passages retenus : article entier, texte d'origine de chaque avenant, versions plus récentes
+function assemble(picks, budget){
+  const all = byDoc(), wide = [], push = x => { if (x && !wide.includes(x)) wide.push(x); };
   picks.forEach((c, i) => {
     push(c); if (i > 5) return;
     const list = all.get(c.doc_id), near = [list[c.seq - 1], list[c.seq + 1]].filter(x => x && x.article === c.article); near.forEach(push);
@@ -2802,42 +2882,70 @@ async function complete(messages, max_tokens, temperature = .1){
   return noThink(r.choices?.[0]?.message?.content || "");
 }
 
-const PLAN = `Tu prépares une recherche dans les accords collectifs d'une compagnie aérienne (conventions, accords, avenants).
-Donne 4 recherches courtes de 3 à 7 mots, une par ligne, sans numéro ni commentaire, avec les mots qu'emploierait un juriste dans le texte d'un accord. Varie les angles : la règle elle-même, ses conditions, ses exceptions ou cas particuliers, sa contrepartie (paie, repos, délai). Si la question renvoie à la précédente, écris le sujet en toutes lettres.`;
-async function planQueries(question, prev){
-  const t = await complete([{role:"system", content:PLAN}, {role:"user", content:`${prev ? `Question précédente : ${prev.q.slice(0, 300)}\n` : ""}Question : ${question}`}], 110, .2);
-  return t.split("\n").map(l => l.replace(/^[\s\d.)•*-]+/, "").replace(/["«»*]/g, "").trim()).filter(l => l.length > 5 && l.length < 120).slice(0, 4);
+const PLAN = `Tu prépares une recherche dans les accords collectifs d'une compagnie aérienne. Un pilote pose une question. Réponds par ces lignes, sans rien ajouter :
+SUITE : oui si la question ne se comprend qu'avec la question précédente, sinon non.
+QUESTION : la question reformulée en une phrase complète et précise, sans changer son sens ni y répondre.
+ATTENDU : ce que la réponse doit donner, en quelques mots (oui ou non, un nombre de jours, un montant, un délai, une démarche, un calcul année par année…).
+BESOIN : une information à trouver dans les accords | 3 à 7 mots tels qu'un juriste les écrirait dans l'accord
+Écris de 1 à 5 lignes BESOIN, chacune sur une seule information. Une question simple n'en demande qu'une ou deux. Si la question porte sur un cas particulier, la première ligne cherche la règle générale du sujet et la suivante ce que le cas particulier y change. Une question sur plusieurs sujets en demande une par sujet cité. Un calcul en demande plusieurs : la formule ou la définition, chaque valeur ou grille (fonction, avion, ancienneté), et les règles propres à la situation du pilote. N'ajoute rien que la question ne demande pas. N'écris jamais la réponse.
+Exemple : « Je suis à mi-temps sur 777, combien vaut ma prime de nuit et est-ce que ça change si je passe instructeur ? » donne
+SUITE : non
+QUESTION : Quel est le montant de la prime de nuit d'un pilote de 777 à temps partiel, et change-t-il en devenant instructeur ?
+ATTENDU : un montant, puis oui ou non
+BESOIN : règle de calcul de la prime de nuit | majoration heures de nuit calcul
+BESOIN : taux horaire sur 777 | prime horaire de vol B777
+BESOIN : effet du temps partiel sur les primes | temps partiel rémunération prorata primes
+BESOIN : effet du passage instructeur sur les primes | fonction instructeur rémunération prime`;
+const HOP = `Tu prépares un calcul pour un pilote à partir de passages d'accords collectifs. Repère les valeurs, taux, grilles ou règles auxquels ces passages renvoient, ou que la situation décrite exige, et dont le contenu ne figure pas dans les passages. Réponds par 1 à 3 lignes, sans rien d'autre :
+BESOIN : la valeur ou la grille manquante | 3 à 7 mots tels qu'écrits dans l'accord
+Si tout est déjà dans les passages, réponds : RIEN`;
+const needLines = t => { const clean = x => x.replace(/["«»*]/g, "").trim(), seen = new Set();
+  return [...t.matchAll(/^\W*BESOINS?\s*\d*\s*:\s*(.+)$/gim)].flatMap(m => { const x = m[1].split("|").map(clean).filter(Boolean); return x.length > 2 ? x.map(y => [y]) : [x]; }).filter(x => x[0]?.length > 4 && !seen.has(flat(x.join(" "))) && seen.add(flat(x.join(" ")))).slice(0, 5).map(([what, words], i) => ({id:"ABCDE"[i], what:what.slice(0, 160), words:(words || what).slice(0, 120)})); };
+async function understand(question, prev){
+  const t = await complete([{role:"system", content:PLAN}, {role:"user", content:`${prev ? `Question précédente : ${prev.q.slice(0, 500)}\nRéponse donnée : ${bare(prev.a).slice(0, 400)}\n\n` : ""}Question : ${question}${siglesIn(question).map(([k, v]) => `\n${k.toUpperCase()} = ${v}`).join("")}`}], 330, 0), clean = x => x.replace(/["«»*]/g, "").trim();
+  const get = k => clean(new RegExp(`^\\W*${k}\\s*:\\s*(.+)$`, "im").exec(t)?.[1] || "");
+  const needs = needLines(t);
+  return {linked: !!prev && /^oui/i.test(get("SUITE")), full:get("QUESTION").slice(0, 400), want:get("ATTENDU").slice(0, 120), needs};
 }
+const bare = a => a.replace(/\[S[^\]]*\]/g, "").replace(/^## .*$/gm, "").trim();
+// Sans l'IA : « et en juillet ? » dépend de la question d'avant, une question complète n'en dépend pas
+const leans = q => /^\W*(et|mais|donc|alors|sinon|meme chose|idem|continue\w*|poursui\w*|reprends|refais|precise|detaille|developpe)\b|\b(ca|cela|celui-ci|celle-ci|dans ce cas)\b/.test(norm(q)) || tokens(q).length < 2;
 
 const ROLE = `Tu es l'expert RH d'une compagnie aérienne. Tu connais ses accords collectifs et tu expliques leurs règles à un pilote qui n'est pas juriste : avec précision, pédagogie et des phrases complètes. Tu t'adresses directement à lui : écris « vous », jamais « le pilote ».
 Règles absolues :
 - Tu t'appuies uniquement sur les extraits [S1], [S2]… fournis. Après chaque règle ou chiffre, mets sa référence, par exemple [S2]. Tu n'inventes aucun chiffre, date ou condition, et tu n'ajoutes aucune conséquence, aucun usage ni aucun total que les extraits n'écrivent pas.
 - Recopie exactement les chiffres, unités, délais, seuils et publics visés. Distingue toujours les catégories (long-courrier et moyen-courrier, temps plein et temps partiel, cadre et non-cadre…).
 - Hiérarchie : un avenant prévaut sur le texte plus ancien, mais seulement pour ce qu'il modifie ; le reste du texte d'origine continue de s'appliquer. Donne comme règle actuelle celle de l'avenant le plus récent. Un extrait marqué ÉCHÉANCE DÉPASSÉE n'est plus applicable en principe : dis-le.
-- Écarte les extraits sans rapport avec la question, sans les mentionner. Si la réponse n'est pas dans les extraits, dis-le franchement.`;
+- Réponds à la question posée, et à elle seule. Une règle voisine qui n'y répond pas n'a pas sa place dans la réponse. N'utilise pas un extrait qui vise une autre situation ou un autre personnel, et ne le mentionne pas.
+- Si la réponse n'est pas écrite telle quelle, vérifie si les données des extraits suffisent pour la déduire ou la calculer. Si elles suffisent, fais le raisonnement pas à pas et précise que c'est une déduction, avec les hypothèses faites. Si une donnée indispensable manque, ne l'invente pas et ne la remplace pas par une donnée voisine (un traitement fixe n'est pas un minimum garanti) : va aussi loin que les données le permettent et nomme ce qui manque.
+- La règle générale des pilotes s'applique aussi à une situation particulière (cadet, temps partiel, instructeur…), sauf ce qu'un texte particulier change. Combine donc les deux : la règle générale, puis la correction prévue pour ce cas. L'absence d'une grille réservée à ce cas n'est pas une donnée manquante. Quand deux règles portent sur deux points différents, les deux s'appliquent.
+- Chaque calcul s'écrit en entier : 12 × 70 × 50,00 € = 42 000 €.
+- Si les extraits ne contiennent pas la réponse et ne permettent pas de la déduire, dis-le dès la première phrase. Ne la remplace jamais par une règle sur un autre sujet.`;
 const BADRULE = `\n- Un extrait marqué MAL TRANSCRIT vient d'un scan mal lu : ne devine jamais un mot ou un chiffre illisible. Si ta réponse s'appuie sur une ligne entourée de [MAL TRANSCRIT PAR L'OCR : …], écris clairement que ce passage est mal transcrit à cause de l'OCR et qu'il faut le vérifier sur la page.`;
 const FIGRULE = `\n- Un extrait peut contenir un tableau (lignes « | … | »). La première ligne donne les titres des colonnes et la première colonne donne le cas. Prends la valeur à la croisée de la bonne ligne et de la bonne colonne, avec ces deux titres, sans la mélanger avec les cases voisines. Une case vide veut dire que le tableau ne donne pas de valeur.
 - Une ligne « [DESSIN NON LU…] » signale un graphique ou un schéma que tu ne vois pas. Ne donne aucune valeur ni aucun ordre venant de ce dessin : écris que l'information est dans le dessin et qu'il faut regarder l'image, affichée sous ta réponse. Une ligne « décrit d'après l'image » peut être utilisée comme le texte.`;
-function answerFormat(sources){
+const COUNT_RE = /calcul|combien (?:je )?(?:gagn|touch|vais|vaut|percev)|chaque annee|annee par annee|estim|simul/;
+function answerFormat(sources, want, calc){
   const changed = sources.some(s => s.mod.length || s.base);
-  return `Rédige une réponse complète et développée en français, en Markdown, avec ces parties, dans cet ordre :
+  return `Rédige la réponse en français, en Markdown. Les parties « Analyse », « En bref »${calc ? ", « Calcul »" : ""} et « Explication » sont obligatoires. Chaque autre partie n'est écrite que si sa condition est remplie : sinon, saute-la sans le dire.
 ## Analyse
-Ton brouillon, sans phrase longue. Pour chaque règle utile à la question, une ligne : la règle du texte de base, puis chaque avenant qui la modifie dans l'ordre des dates, puis « EN VIGUEUR : » avec la règle actuelle pour CHAQUE catégorie de pilotes citée (long-courrier, moyen-courrier…). Les parties suivantes n'utilisent que les règles EN VIGUEUR.
-## La règle expliquée
-Explique pas à pas, en 120 à 250 mots : le principe, qui est concerné, les conditions, la contrepartie, puis les exceptions si les extraits en prévoient. Définis les termes techniques quand les extraits les définissent.
-## Tableau récapitulatif
-Un tableau Markdown | Situation | Règle actuelle | Référence |, une ligne par cas utile à la question. Recopie la condition exacte de chaque cas : ne transpose jamais la condition d'une catégorie à une autre.
-${changed ? `## Ce que les avenants ont changé
-Seulement si un avenant modifie une règle liée à la question ; sinon, n'écris pas cette partie.
-Un tableau Markdown | Point | Avant | Maintenant | Depuis | Référence |, uniquement pour les points liés à la question. « Avant » est la règle qui s'appliquait juste avant ce changement, donc celle de l'avenant précédent s'il y en a un. « Depuis » est la date d'entrée en vigueur. Une ligne par changement réel, du plus ancien au plus récent ; n'y mets pas ce qui est resté identique. Termine par une phrase sur l'effet concret pour vous, pilote.
-` : ""}## Exemple concret
-Un seul cas simple, en 2 à 4 phrases, qui applique une règle EN VIGUEUR avec les chiffres des extraits et le calcul s'il y en a un. N'invente aucun chiffre supplémentaire.
-## Démarche
-Seulement si les extraits prévoient une demande à faire, un recours ou un délai à respecter : une liste numérotée d'étapes. Sinon, n'écris pas cette partie.
-## À vérifier
-En 1 à 3 puces, les points utiles que les extraits ne précisent pas${sources.some(s => s.bad.length) ? ", et les passages mal transcrits" : ""}.
-## En bref
-Pour finir, la réponse directe à la question en 2 ou 3 phrases, avec les règles EN VIGUEUR, leurs chiffres pour chaque catégorie et leurs références, sans rien ajouter à ce qui précède.`;
+Ton brouillon, en lignes courtes. Ce que le pilote veut savoir${want ? ` (${want})` : ""}. Puis une ligne par règle ou donnée utile : la phrase ou la case exacte de l'extrait, recopiée mot pour mot entre « », et sa référence. D'abord la règle générale, puis ce que la situation du pilote y change. Fais attention à ce que la phrase vise : ce qui change, ce qui ne change pas, et pour qui. « MANQUE » seulement pour une donnée sans laquelle on ne peut pas répondre. Si un avenant modifie une règle : le texte de base, puis chaque avenant dans l'ordre des dates, puis « EN VIGUEUR : ». Enfin « DONNÉES SUFFISANTES : » oui, en partie ou non.
+${calc ? `## Calcul
+La formule. Puis la liste « Corrections prévues pour ce cas » : chaque minoration, majoration ou prorata que les extraits appliquent à cette situation, avec la période concernée et ce à quoi elle s'applique, ou « aucune ». Puis un tableau Markdown | Période | Fonction, avion et valeur de base | Correction | Calcul | Résultat | Référence |, avec une ligne par période ou par cas demandé, et une nouvelle ligne à chaque changement (année, ancienneté, avion, grille). La colonne Correction reprend la liste pour cette période (par exemple « −20 % »), et le calcul l'applique. Garde la même fonction sur toutes les lignes, sauf si le pilote en change. Remplace chaque terme par son chiffre, jamais par un nom de variable, et donne le résultat en euros, heures ou jours. Une case ne contient « donnée manquante » que si aucun extrait ne donne le chiffre, même dans une grille générale. Sous le tableau, les hypothèses en 1 à 3 puces.
+` : ""}## En bref
+La réponse directe en 1 à 3 phrases. La première phrase répond exactement à la question : « Oui », « Non », le chiffre, le délai ou la démarche demandés, avec la règle EN VIGUEUR et sa référence. ${calc ? "Donne les résultats chiffrés du tableau, période par période. " : ""}Si c'est une déduction, dis-le. Si la réponse n'est pas trouvée, la première phrase est : « Les extraits de vos accords ne permettent pas de répondre à cette question », puis ce qui manque.
+## Explication
+Explique à un pilote non juriste pourquoi c'est la réponse : la règle, les conditions à remplir, ce que cela donne dans sa situation, les exceptions qui le concernent, le sens des termes techniques. 80 à 220 mots, sans répéter « En bref ». Si la réponse n'est pas trouvée : 2 phrases au plus.
+${calc ? "" : `## Tableau récapitulatif
+Condition : la réponse change selon au moins 2 cas (catégorie, durée, période). Un tableau Markdown | Situation | Règle actuelle | Référence |, une ligne par cas utile. Recopie la condition exacte de chaque cas : ne transpose jamais la condition d'une catégorie à une autre.
+`}${changed ? `## Ce que les avenants ont changé
+Condition : un avenant a modifié la règle qui répond à la question. Un tableau Markdown | Point | Avant | Maintenant | Depuis | Référence |. « Avant » est la règle qui s'appliquait juste avant ce changement, donc celle de l'avenant précédent s'il y en a un. « Depuis » est la date d'entrée en vigueur. Une ligne par changement réel, du plus ancien au plus récent.
+` : ""}${calc ? "" : `## Démarche
+Condition : les extraits prévoient une demande, un envoi ou un délai que le pilote doit respecter dans cette situation. Une liste numérotée.
+`}## À vérifier
+Condition : une donnée manque ou une hypothèse a été faite${sources.some(s => s.bad.length) ? ", ou un passage utile est mal transcrit" : ""}. 1 à 3 puces.
+Arrête-toi là, sans conclusion ni conseil général.${calc ? `
+RAPPEL : si aucune grille n'est réservée à la situation du pilote, utilise la grille générale de sa fonction (officier pilote de ligne ou commandant de bord) et de son avion, puis applique la minoration ou la majoration prévue pour son cas. Un cadet en ligne est un officier pilote de ligne (OPL). Signale cette hypothèse, mais fais le calcul : ce n'est pas une donnée manquante.` : ""}`;
 }
 const expired = s => !!s.end && s.end < today(), future = s => !!s.start && s.start > today();
 // Rappel placé juste avant la question : un petit modèle oublie vite un avertissement lu plus haut
@@ -2847,6 +2955,45 @@ function validity(sources){
     + (next.length ? `\nATTENTION : ${ref(next)} ne s'appliquent pas encore (à partir du ${[...new Set(next.map(s => frDate(s.start)))].join(", ")}). Donne la règle d'aujourd'hui, puis celle qui viendra.` : "");
 }
 const cardOf = d => [...(d.card?.brief ? [d.card.brief] : []), ...(d.card?.parts || [])].map(p => p.text).join("\n");
+// Un petit modèle se trompe de colonne : chaque case d'un tableau rappelle son titre. « | B777 | 88,10 € | » devient « | B777 | Officier pilote de ligne = 88,10 € | »
+function labelTables(text){
+  let head = null, extra = 0;
+  return text.split("\n").map((l, i, all) => {
+    if (!/^\|/.test(l)){ head = null; return l; }
+    const c = l.replace(/^\||\|\s*$/g, "").split("|").map(x => x.trim());
+    if (/^\|(?:\s*:?-+:?\s*\|)+\s*$/.test(l)) return l;
+    if (/^\|(?:\s*:?-+:?\s*\|)+\s*$/.test(all[i + 1] || "")){ head = c; return l; }
+    if (!head || head.length !== c.length || c.length < 3) return l;
+    const out = `| ${c.map((x, k) => k && x && head[k] && head[k].length < 60 && x !== head[k] ? `${head[k]} = ${x}` : x).join(" | ")} |`; extra += out.length - l.length;
+    return extra < 2500 ? out : l;
+  }).join("\n");
+}
+/* Cases des grilles qui correspondent à l'avion et à la fonction cités : lues par le code, car un petit modèle confond facilement les lignes et les colonnes */
+const PLANE = /\b[ab]?\s?-?(220|318|319|320|321|330|340|350|380|737|747|777|787)(?!\d)/g;
+const planesIn = t => new Set([...norm(t).matchAll(PLANE)].map(m => m[1]));
+const JOBS = [["opl", /\bopl\b|officier pilote|copilote|\bcadets?\b/], ["cdb", /\bcdb\b|commandant/]];
+const jobsIn = t => new Set(JOBS.filter(([, re]) => re.test(norm(t))).map(([k]) => k));
+function gridCells(sources, about){
+  const planes = planesIn(about), jobs = jobsIn(about), out = []; if (!planes.size) return out;
+  for (const s of sources){
+    const rows = s.text.split("\n"), dash = l => /^\|(?:\s*:?-+:?\s*\|)+\s*$/.test(l || ""); let head = null, body = [];
+    const flush = () => {
+      const names = head ? [...head, ...body.map(r => r[0])].join(" | ") : "";
+      if (body.length && [...planesIn(names)].some(p => planes.has(p))) for (const r of body) r.forEach((v, k) => {   // seulement si la grille est rangée par avion
+        if (!k || !/\d/.test(v) || v === head[k]) return;
+        const label = [...r.slice(0, k).filter(x => x && !/^[\d\s,.€%]+$/.test(x)), head[k]].filter(Boolean), all = label.join(" | "), p = planesIn(all), j = jobsIn(all);
+        if (![...p].some(x => planes.has(x)) || (jobs.size && j.size && ![...j].some(x => jobs.has(x)))) return;
+        out.push(`${label.join(", ")} = ${v} [S${s.n}]`); });
+      head = null; body = [];
+    };
+    rows.forEach((l, i) => {
+      if (!/^\|/.test(l)) return flush(); if (dash(l)) return;
+      const c = l.replace(/^\||\|\s*$/g, "").split("|").map(x => x.trim());
+      if (dash(rows[i + 1])){ flush(); head = c; } else if (head && c.length === head.length) body.push(c);
+    }); flush();
+  }
+  return [...new Set(out)].slice(0, 14);
+}
 function sourceText(sources){
   let doc = 0;
   const newer = m => { const nums = m.what.match(/\d+(?:\.\d+)*/g) || [], n = sources.filter(x => x.doc_id === m.id && nums.some(k => new RegExp(`article ${k.replace(".", "\\.")}(?!\\d)`, "i").test(x.text))).map(x => `[S${x.n}]`); return n.length ? `, nouvelle règle en ${n.join(" ")}` : ""; };
@@ -2859,46 +3006,137 @@ function sourceText(sources){
     }
     const lines = new Set(s.bad.flatMap(b => b.lines.map(flat)));
     const text = lines.size ? s.text.split("\n").map(l => lines.has(flat(l)) ? `[MAL TRANSCRIT PAR L'OCR : « ${l} »]` : l).join("\n") : s.text;
-    return `${head}[S${s.n}] ${s.article}, page ${s.page}${expired(s) ? `\nEXPIRÉ depuis le ${frDate(s.end)}` : ""}${future(s) ? `\nPAS ENCORE EN VIGUEUR avant le ${frDate(s.start)}` : ""}${s.mod.length ? `\nTEXTE ANCIEN, en partie remplacé par ${s.mod.map(m => `${m.title} du ${frDate(m.date)} (${m.what}${newer(m)})`).join(" ; ")}` : ""}${s.bad.length ? "\nMAL TRANSCRIT : extrait issu d'un scan en partie mal lu" : ""}\n${blindFigs(text)}`;
+    return `${head}[S${s.n}] ${s.article}, page ${s.page}${expired(s) ? `\nEXPIRÉ depuis le ${frDate(s.end)}` : ""}${future(s) ? `\nPAS ENCORE EN VIGUEUR avant le ${frDate(s.start)}` : ""}${s.mod.length ? `\nTEXTE ANCIEN, en partie remplacé par ${s.mod.map(m => `${m.title} du ${frDate(m.date)} (${m.what}${newer(m)})`).join(" ; ")}` : ""}${s.bad.length ? "\nMAL TRANSCRIT : extrait issu d'un scan en partie mal lu" : ""}\n${labelTables(blindFigs(text))}`;
   }).join("\n\n");
 }
 
 async function expertAnswer(question, prev, wait, onText){
-  wait("Recherche dans les accords…");
-  let plan = []; try{ plan = await planQueries(question, prev); }catch(e){ console.warn(e); }
-  if (AI.stop) return {content:"Réponse arrêtée.", sources:[]};
-  const queries = [...expandQuery(question), ...plan]; if (prev && !plan.length) queries.push(prev.q.slice(0, 200) + " " + question);
+  memo.clear();
+  wait("Analyse de votre question…");
+  let u = {needs:[], full:"", want:""}; try{ u = await understand(question, prev); }catch(e){ console.warn(e); }
+  const halt = {content:"Réponse arrêtée.", sources:[]}; if (AI.stop) return halt;
+  if (!u.linked && !(prev && leans(question))) prev = null;   // un nouveau sujet ne doit rien reprendre de la réponse d'avant
+  const asked = u.full && (prev || tokens(u.full).some(t => tokens(question).includes(t))) ? u.full : question, needs = u.needs.length ? [...u.needs] : [{id:"A", what:asked, words:prev ? prev.q.slice(0, 200) : asked}];
+  const calc = COUNT_RE.test(norm(question));
+  if (calc && u.needs.length) needs.splice(4, 9, {id:"ABCDE"[Math.min(4, needs.length)], what:`formule ou définition de ce qui est à calculer (${u.want || "montant demandé"})`, words:`${siglesIn(question + " " + asked).map(x => x.join(" ")).join(" ")} égal calcul formule valeur taux`.trim(), any:true});
+  if (u.needs.length) needs.push({id:"ABCDEF"[needs.length], what:"règle particulière à la situation de ce pilote (statut, avion, ancienneté, changement), ou autre règle qui répond directement à la question", words:plain(asked), any:true});
+  const all = [question, asked, ...needs.map(n => n.what + " " + n.words)].join(" "), [, syn] = expandQuery(question), sig = siglesIn(all);
+  const base = [[plain(question), prev ? .4 : .8], [plain(asked), .5], ...(syn ? [[syn, .3]] : [])], lot = AI.ctx > 4096 ? 18 : 8;
+  for (const n of needs){ const own = siglesIn(n.what + " " + n.words); if (own.length) n.words += " " + own.map(x => x[1]).join(" "); }
+  const meant = asked + (sig.length ? `\nSigles : ${sig.map(([k, v]) => `${k.toUpperCase()} = ${v}`).join(" ; ")}` : "");
+  // l'IA écarte les passages hors sujet avant de rédiger, information par information
+  const found = gather(needs, base, new Set(), lot), kept = []; let raw = false;
+  if (!found.length) return {content:"Aucun passage des accords ne répond à cette question. Essayez avec d'autres mots, par exemple ceux employés dans le texte de l'accord.", sources:[], seen:0};
+  const without = () => needs.filter(n => !n.any && !kept.some(x => x.ids.includes(n.id)));
+  wait(`Tri des passages : ${needs.filter(n => !n.any).map(n => n.what).join(" ; ")}…`);
+  const one = await sortPassages(meant, found, needs); if (AI.stop) return halt;
+  if (!one) raw = true; else kept.push(...one);
+  if (!raw && without().length && IDX.docs.size > 3){   // ce qui manque est cherché dans des accords choisis comme dans un sommaire
+    // rien du tout : la règle générale de chaque thème cité peut au moins permettre un raisonnement
+    if (!kept.length) for (const w of norm(question + " " + asked).match(/[a-z]+/g) || []){ const k = Object.keys(SYNONYMES).find(k => w.startsWith(k) && !/^(pilote|pnt|cdb|opl|copilote|commandant)$/.test(k)); if (k && needs.length < 6 && !needs.some(n => n.theme === k)) needs.push({id:"ABCDEF"[needs.length], theme:k, what:`règle générale applicable aux pilotes sur le thème « ${w} »`, words:`${w} ${SYNONYMES[k]}`, any:true}); }
+    const lack = [...without(), ...needs.filter(n => n.theme)], qs = lack.flatMap(n => [[n.words, 2], [n.what, 1]]); wait(`Recherche de ce qui manque : ${lack.map(n => n.what).join(" ; ")}…`);
+    let ids = []; try{ ids = await pickDocs(`${meant}\nÀ trouver : ${lack.map(n => n.what).join(" ; ")}`, qs); }catch(e){ console.warn(e); } if (AI.stop) return halt;
+    const skip = new Set(lack.some(n => n.theme) ? [] : found.map(c => c.id)), next = [...new Set([...inDocs(ids, qs, skip, Math.ceil(lot * .7)), ...gather(lack, [], skip, lot)])].slice(0, lot);
+    if (next.length){ const two = await sortPassages(meant, next, lack); if (AI.stop) return halt; if (two) kept.push(...two); }
+  }
+  // un calcul renvoie souvent à d'autres grilles : l'IA lit la règle trouvée et demande les valeurs qu'elle cite
+  if (calc && kept.length){
+    wait("Recherche des valeurs nécessaires au calcul…");
+    const read = kept.slice(0, 7), t = await complete([{role:"system", content:HOP}, {role:"user", content:`${read.map(x => `${IDX.docs.get(x.c.doc_id).title} · ${x.c.article}\n${x.c.text.slice(0, 1100)}`).join("\n\n")}\n\n=====\nCalcul demandé : ${meant}`}], 130, 0).catch(e => (console.warn(e), "")); if (AI.stop) return halt;
+    const more = needLines(t).slice(0, 3).map((n, i) => ({...n, id:"ABC"[i]})); let next = more.length ? gather(more, [], new Set(kept.map(x => x.c.id)), Math.ceil(lot * .7)) : [];
+    if (next.length){ const r = await sortPassages(meant, next, more); if (AI.stop) return halt; if (r) kept.push(...r.map(x => ({c:x.c, ids:[needs[needs.length - 1].id]}))); }
+  }
+  // à tour de rôle, pour que chaque information ait ses passages
+  const missing = raw ? [] : without(), picks = [], per = needs.map(n => kept.filter(x => x.ids.includes(n.id)));
+  for (let k = 0; per.some(l => l[k]); k++) for (const l of per) if (l[k] && !picks.includes(l[k].c)) picks.push(l[k].c);
+  const nothing = !raw && !picks.length;
+  if (!raw && !nothing) for (const c of candidates([[plain(asked), 1], ...sig.map(([k, v]) => [k + " " + v, .5])], 2)) if (!picks.includes(c)) picks.push(c);   // filet de sécurité : les deux premiers de la recherche
+  if (!picks.length) picks.push(...found.slice(0, raw ? 10 : 4)); if (picks.length > 13) picks.splice(10, picks.length - 12);
+  for (const n of missing) for (const c of gather([n], [], new Set(picks.map(x => x.id)), 2)) picks.push(c);   // à défaut, les plus proches : l'IA juge en rédigeant
   // environ 3 caractères par jeton ; le reste de la mémoire sert aux consignes et à la réponse
-  const answer = AI.ctx > 4096 ? 2300 : 1200; let budget = (AI.ctx - answer - 1150) * 3;
+  const answer = AI.ctx > 4096 ? 2000 : 1100; let budget = Math.min((AI.ctx - answer - 1300) * 3, nothing ? 6000 : 1e9);
   for (let turn = 0; ; turn++){
-    const sources = toSources(research(queries, budget), queries);
-    if (!sources.length) return {content:"Aucun passage des accords ne répond à cette question. Essayez avec d'autres mots, par exemple ceux employés dans le texte de l'accord.", sources:[], seen:0};
-    const nd = new Set(sources.map(s => s.doc_id)).size;
+    const sources = toSources(assemble(picks, budget), [question, ...needs.map(n => n.words)]);
+    const about = [question, asked, prev?.q || ""].join(" "), cells = gridCells(sources, about), nd = new Set(sources.map(s => s.doc_id)).size;
     wait(`Lecture de ${sources.length} passages dans ${nd} texte(s), puis rédaction…`);
     let text = "", reason = "";
     try{
       const stream = await AI.engine.chat.completions.create({stream:true, temperature:.1, top_p:.9, max_tokens:answer, ...thinkOff(), messages:[
         {role:"system", content:ROLE + (sources.some(s => s.bad.length) ? BADRULE : "") + (sources.some(s => /^(?:\||\[Schéma ou graphique)/m.test(s.text)) ? FIGRULE : "")},
-        {role:"user", content:`${sourceText(sources)}\n\n=====\n${prev ? `Question précédente : ${prev.q.slice(0, 300)}\nRéponse donnée : ${prev.a.replace(/\[S[^\]]*\]/g, "").replace(/^## .*$/gm, "").trim().slice(0, 500)}\n\n` : ""}Question du pilote : ${question}\n${validity(sources)}\n\n${answerFormat(sources)}`}]});
+        {role:"user", content:`${sourceText(sources)}\n\n=====\n${prev ? `Question précédente : ${prev.q.slice(0, 300)}\nRéponse donnée : ${bare(prev.a).slice(0, 700)}\n\n` : ""}Question du pilote : ${question}${asked !== question || sig.length ? `\nAutrement dit : ${meant}` : ""}${cells.length ? `\nCases des grilles qui correspondent à la question, lues dans les extraits (utilise ces valeurs) :\n${cells.map(x => "- " + x).join("\n")}` : ""}\n${validity(sources)}${nothing ? "\nATTENTION : au premier tri, aucun extrait ne semblait répondre à la question. S'ils n'y répondent vraiment pas, dis-le." : ""}\n\n${answerFormat(sources, u.want, calc)}`}]});
       for await (const ch of stream){ const c = ch.choices?.[0]; text += c?.delta?.content || ""; reason = c?.finish_reason || reason; const t = noThink(text).replace(/^\s*##\s*Analyse[\s\S]*?(?=^## |$(?![\s\S]))/m, "").trim(); if (t) onText(t); }
     }catch(e){ if (tooLong(e) && turn < 3){ budget *= .7; continue; } throw e; }
-    return checkAnswer(noThink(text), sources, question, AI.stop ? "Réponse arrêtée avant la fin." : reason === "length" ? "Réponse coupée car trop longue : posez une question plus ciblée pour la suite." : "");
+    const asks = needs.filter(n => !n.any).length, res = checkAnswer(noThink(text), sources, question, AI.stop ? "Réponse arrêtée avant la fin." : reason === "length" ? "Réponse coupée car trop longue : posez une question plus ciblée pour la suite." : "");
+    const strange = calc && planesIn(about).size ? [...planesIn((res.content.match(/^\s*\|.*$/gm) || []).join("\n"))].filter(p => !planesIn(about).has(p)) : [];
+    return {...res, strange, notFound:missing.map(n => n.what), stats:{needs:asks, found:asks - missing.length, missing:missing.length, passages:res.seen, texts:res.seenDocs, sums:res.sums, fixed:res.fixed.length}};
   }
 }
 const WORDNUM = {un:1, une:1, deux:2, trois:3, quatre:4, cinq:5, six:6, sept:7, huit:8, neuf:9, dix:10, onze:11, douze:12, quinze:15, vingt:20, trente:30, cent:100};
 const numbersIn = t => { const s = norm(t).replace(/(\d)[\s  ](?=\d{3}\b)/g, "$1"), out = new Set((s.match(/\d+(?:[.,]\d+)?/g) || []).map(x => String(+x.replace(",", "."))));
   for (const w of s.match(/[a-z]+/g) || []) if (WORDNUM[w]) out.add(String(WORDNUM[w])); return out; };
+/* Les additions et multiplications de l'IA sont refaites par le code. « 12 × 70 × 62,40 € = 50 000 € » devient 52 416 €, partout dans la réponse. */
+const frNum = x => +x.replace(/[\s\u00A0\u202F]/g, "").replace(",", "."), showNum = (v, like) => v.toLocaleString("fr-FR", {minimumFractionDigits: /[,.]\d/.test(like) || Math.abs(v - Math.round(v)) > .004 ? 2 : 0, maximumFractionDigits:2}).replace(/[\u202F\u00A0]/g, " ");
+const QTY = "\\d{1,3}(?:[ \\u00A0\\u202F]\\d{3})+(?:,\\d+)?|\\d+(?:[.,]\\d+)?";
+function evalSum(side){   // null si ce n'est pas un calcul sûr
+  const toks = [], re = new RegExp(`(${QTY})(\\s*%)?|([×*÷/()+−–-])|([xX])(?=\\s*[\\d(])|([^\\d×*÷/()+−–=-])`, "g"); let end = 0;
+  for (const m of side.matchAll(re)){ if (m.index !== end) return null; end = m.index + m[0].length;
+    if (m[1]) toks.push({v:m[2] ? frNum(m[1]) / 100 : frNum(m[1]), pc:!!m[2]}); else if (m[3]) toks.push(m[3].replace(/[*]/, "×").replace("÷", "/").replace(/[−–]/, "-")); else if (m[4]) toks.push("×"); }
+  if (end !== side.length || toks.filter(t => t.v !== undefined).length < 2) return null; let i = 0;
+  const atom = () => { const t = toks[i++]; if (t === "("){ const v = sum(); if (toks[i++] !== ")") throw 0; return {v}; } if (t?.v === undefined) throw 0; return t; };
+  const prod = () => { let a = atom(); while (toks[i] === "×" || toks[i] === "/"){ const o = toks[i++], b = atom(); a = {v:o === "×" ? a.v * b.v : a.v / b.v}; } return a; };
+  const sum = () => { let a = prod().v; while (toks[i] === "+" || toks[i] === "-"){ const o = toks[i++], b = prod(), n = b.pc ? a * b.v : b.v; a = o === "+" ? a + n : a - n; } return a; };
+  try{ const v = sum(); return i === toks.length && isFinite(v) ? v : null; }catch(e){ return null; }
+}
+function checkSums(text){
+  const fixed = [], good = new Set();
+  text = text.replace(/\\times/g, "×").replace(/\$([^$\n]{1,120})\$/g, "$1");
+  for (let guard = 0, from = 0; guard < 80; guard++){
+    const at = text.indexOf("=", from); if (at < 0) break; from = at + 1;
+    const before = text.slice(0, at).replace(/\*\*/g, "  "), left = before.slice(Math.max(before.lastIndexOf("|"), before.lastIndexOf("\n"), before.lastIndexOf(":"), before.lastIndexOf(";"), before.lastIndexOf("=")) + 1).replace(/^\s*[-•]\s/, " ").replace(/\[S[^\]]*\]/g, " ");
+    const m = new RegExp(`^[\\s*]*(${QTY})(?!\\d|[ \\u00A0\\u202F]\\d{3}|[.,]\\d)(?!\\s*(?:[×/+÷]|\\*(?!\\*)|%|[−–-]\\s*\\d))`).exec(text.slice(at + 1)), want = m && evalSum(left); if (want === null || want === undefined || !m) continue;
+    const got = frNum(m[1]);
+    if (Math.abs(got - want) <= Math.max(.011, Math.abs(want) * .0006) || (!/,/.test(m[1]) && Math.abs(got - want) < 1 && Math.abs(want) > 50)){ good.add(String(got)); continue; }
+    const now = showNum(want, m[1]); fixed.push(`${left.replace(/\s+/g, " ").trim()} = ${now} (l'IA avait écrit ${m[1]})`); good.add(String(frNum(now)));
+    const same = new RegExp(`(?<![\\d,.]|\\d[ \\u00A0\\u202F])${m[1].replace(/[.]/g, "\\.")}(?![\\d]|[,.]\\d|[ \\u00A0\\u202F]\\d{3})`, "g");
+    text = got >= 100 ? text.replace(same, now) : text.slice(0, at + 1) + text.slice(at + 1).replace(m[1], now); from = 0; if (fixed.length > 12) break;
+  }
+  // tableau : un calcul dans une case, son résultat dans la suivante
+  for (const row of text.match(/^\s*\|.*$/gm) || []){
+    const c = row.split("|").map(x => x.replace(/\*\*/g, "").replace(/\[S[^\]]*\]/g, " ").trim());
+    for (let i = 1; i < c.length - 1; i++){
+      const m = new RegExp(`^(${QTY})\\s*(?:€|euros?|h|heures?|jours?|HC)?$`, "i").exec(c[i + 1]), last = c[i].split(/[;:=]/).pop(), v = m && evalSum(last); if (!m || v === null) continue;
+      const got = frNum(m[1]); if (Math.abs(got - v) <= Math.max(.011, Math.abs(v) * .0006) || (!/,/.test(m[1]) && Math.abs(got - v) < 1 && Math.abs(v) > 50)){ good.add(String(got)); continue; }
+      const now = showNum(v, m[1]); fixed.push(`${last.replace(/\s+/g, " ").trim()} = ${now} (l'IA avait écrit ${m[1]})`); good.add(String(frNum(now)));
+      const lit = m[1].replace(/[.]/g, "\\."); if (got >= 100) text = text.replace(new RegExp(`(?<![\\d,.]|\\d[ \\u00A0\\u202F])${lit}(?![\\d]|[,.]\\d|[ \\u00A0\\u202F]\\d{3})`, "g"), now);
+      else { const at = row.lastIndexOf(m[1]); text = text.replace(row, row.slice(0, at) + now + row.slice(at + m[1].length)); }
+    }
+  }
+  return {text, fixed:[...new Set(fixed)], good};
+}
 // Contrôle de la réponse par le code, pas par l'IA : références inexistantes, chiffres introuvables, scans douteux, textes manquants
+/* dans un calcul : années comprises entre celles de la question, zéro, coefficient d'un pourcentage écrit dans le texte (20 % → 0,8 ou 1,2) */
+function derived(have, question){
+  const y = (question.match(/\b(?:19|20)\d\d\b/g) || []).map(Number), out = ["0"];
+  if (y.length > 1) for (let v = Math.min(...y); v <= Math.max(...y) && out.length < 60; v++) out.push(String(v));
+  for (const x of have){ const p = +x; if (p > 0 && p < 100) out.push(String(+(1 - p / 100).toFixed(4)), String(+(1 + p / 100).toFixed(4))); }
+  return out;
+}
 function checkAnswer(text, sources, question, note){
   const ok = new Set(sources.map(s => s.n)), part = text.split(/^(?=##\s)/m), brief = part.findIndex(x => /^##\s*En bref/i.test(x));
   if (brief > 0) part.unshift(part.splice(brief, 1)[0].trimEnd() + "\n");
   const an = part.findIndex(x => /^##\s*Analyse/i.test(x)), analysis = an >= 0 && part.length > 1 ? part.splice(an, 1)[0].replace(/^.*\n/, "").trim() : "";   // rédigé en dernier pour être fidèle au reste, affiché en premier
   text = part.filter(x => !/^##\s*D[ée]marche/i.test(x) || /^\s*\d+[.)]\s/m.test(x))
+    .map(x => /^##\s*À vérifier/i.test(x) ? x.split("\n").filter(l => !/^[\s*•-]*(aucune? |rien |néant|sans objet)/i.test(l)).join("\n") : x)
+    .filter(x => !/^##\s*À vérifier/i.test(x) || x.split("\n").slice(1).some(l => l.trim() && !/^[\s*•-]*(aucun|rien|néant|pas de|\(?sans objet)/i.test(l)))
+    .filter(x => !/^##\s*Tableau r/i.test(x) || /^\s*\|/m.test(x))
     .filter(x => !/^##\s*Ce que les avenants/i.test(x) || /^\s*\|.*\bS\d+/m.test(x)).join("");
   text = text.split("\n").filter(l => { const c = l.split("|").map(flat); return c.length < 6 || !c[2] || c[2] !== c[3]; }).join("\n");   // « avant » égal à « maintenant » : rien n'a changé
+  text = text.replace(/\(\s*((?:S\d+(?:\s*(?:[,;]|et)\s*)?)+)\)/g, "[$1]").replace(/(\|\s*)((?:S\d+(?:\s*(?:[,;]|et)\s*)?)+)(?=\s*\|)/g, "$1[$2]");
   text = text.replace(/\[(S\d+)\s*[,:–-]\s*(?!S?\d)[^\]]{1,80}\]/g, "[$1]").replace(/\[((?:S?\d+\s*(?:[,;]|et)?\s*)+)\]/g, (m, x) => { const n = (x.match(/\d+/g) || []).map(Number).filter(v => ok.has(v)); return n.length ? `[${n.map(v => "S" + v).join(", ")}]` : ""; });
   const cited = new Set((text.match(/\bS(\d+)\b/g) || []).map(x => +x.slice(1))), used = cited.size ? sources.filter(s => cited.has(s.n)) : sources;
   const have = numbersIn(used.map(s => `${s.title} ${s.date} ${s.article} ${s.page} ${s.text} ${s.mod.map(m => m.date + " " + m.title)} ${s.end || ""} ${(s.date + " " + (s.end || "") + " " + (startOf(IDX.docs.get(s.doc_id)) || "")).replace(/-0?/g, " ")}`).join(" ") + " " + question);
+  const sums = checkSums(text); text = sums.text; sums.good.forEach(x => have.add(x));
+  if (sums.good.size) derived(have, question).forEach(x => have.add(x));
   const unknown = [...new Set((text.replace(/\[[^\]]*\]/g, " ").replace(/^\s*\d+[.)]\s/gm, " ").replace(/(\d)[\s  ](?=\d{3}\b)/g, "$1").match(/\d+(?:[.,]\d+)?/g) || []))].filter(x => !have.has(String(+x.replace(",", "."))));
   // frise : tous les textes des familles citées, et ce que chacun change aux articles cités
   const f = families(), lines = [];
@@ -2908,7 +3146,7 @@ function checkAnswer(text, sources, question, note){
       what: d.id === r ? "Texte de base" : changes(r, d.id).items.filter(i => i.num && i.kind !== "absent").slice(0, 8).map(i => `art. ${i.num} ${i.kind}`).join(", ") || f.why(d.id)})));
   }
   const missing = [...new Map(lines.flat().map(x => x.id).concat(used.map(s => s.doc_id)).map(id => [id, IDX.docs.get(id)])).values()].filter(d => d?.toRead?.length).map(d => ({id:d.id, title:d.title, n:d.toRead.length, page:d.toRead[0]}));
-  return {content:text + (note ? `\n\n*${note}*` : ""), sources:used, analysis, seen:sources.length, seenDocs:new Set(sources.map(s => s.doc_id)).size, unknown, lines, missing};
+  return {content:text + (note ? `\n\n*${note}*` : ""), sources:used, analysis, seen:sources.length, seenDocs:new Set(sources.map(s => s.doc_id)).size, unknown, lines, missing, fixed:sums.fixed, sums:sums.good.size};
 }
 const markOdd = (html, odd) => odd?.length ? html.split(/(<button.*?<\/button>|<[^>]*>)/).map((x, i) => i % 2 ? x : x.replace(/\d+(?:[.,]\d+)?/g, n => odd.includes(n) ? `<mark class="odd">${n}</mark>` : n)).join("") : html;
 function readingAlerts(h){
@@ -2925,6 +3163,9 @@ function readingAlerts(h){
 function extras(h){
   if (h.mode !== "ia") return ""; let x = "";
   if (h.unknown?.length) x += `<div class="note"><mark class="odd">Chiffres surlignés</mark> : absents tels quels des textes cités. C'est un calcul de l'IA ou une erreur, à contrôler (${esc(h.unknown.slice(0, 10).join(" ; "))}).</div>`;
+  if (h.fixed?.length) x += `<div class="note">Calcul(s) refait(s) et corrigé(s) par l'appli : ${esc(h.fixed.join(" ; "))}.</div>`;
+  if (h.strange?.length) x += `<div class="ocrwarn">⚠ Le calcul cite un avion absent de votre question (${esc(h.strange.join(", "))}) : vérifiez la ligne concernée.</div>`;
+  if (h.notFound?.length) x += `<div class="note">L'IA a aussi cherché, sans trouver de passage précis : ${esc(h.notFound.join(" ; "))}.</div>`;
   for (const l of h.lines || []) x += `<div class="frise"><div class="ft">Du texte de base au dernier avenant</div><ol>${l.map((d, i) => `<li class="${d.cited ? "on" : ""}"><button class="link" data-see="${d.id}:1">${esc(d.title)}</button>
     <div class="m">${esc(fmtDate(d.date) || "sans date")}${d.start && d.start !== d.date ? ` · en vigueur le ${fmtDate(d.start)}` : ""}${i === l.length - 1 ? " · <b>texte le plus récent</b>" : ""}${d.end ? ` · ${d.end < today() ? "échéance dépassée" : "échéance"} (${fmtDate(d.end)})` : ""}</div><div>${esc(d.what)}</div>${i ? `<button class="link" data-cmp="${l[0].id}:${d.id}">Voir ce qui change</button>` : ""}</li>`).join("")}</ol></div>`;
   const pics = cropsFor(h.sources); if (pics.length) x += `<details class="refs picbox"><summary>Tableaux et schémas cités, tels qu'ils sont dans l'accord (${Math.min(8, pics.length)})</summary><div class="pics"></div></details>`;
@@ -3185,7 +3426,7 @@ async function ask(question){
   const prevQ = [...history].reverse().find(h => h.role === "user")?.content;
   history.push({role:"user", content:question}); render();
   const prevA = [...history].reverse().find(h => h.role === "assistant" && h.mode === "ia" && h.content)?.content || "";
-  const queries = expandQuery(question); if (prevQ) queries.push(prevQ.slice(0, 200) + " " + question);
+  const queries = expandQuery(question); if (prevQ && leans(question)) queries.push(prevQ.slice(0, 200) + " " + question);
   const sources = mode === "ia" ? [] : toSources(applyFamilies(search(queries, 15, 4), 15), queries);
   let entry;
   if (mode !== "ia" && !sources.length){

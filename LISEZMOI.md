@@ -76,8 +76,12 @@ Elle est gratuite, sans abonnement, et n'a jamais besoin d'être réinstallée.
   Si le classement est faux, corrigez-le avec **Date et lien**. Dans les réponses, un article modifié depuis est signalé.
 - **Mode Extraits** : instantané et sans IA. Il affiche les passages concernés avec les mots-clés surlignés.
   Touchez un passage pour le lire en entier et ouvrir le document à la bonne page.
-- **Mode Synthèse IA** : l'IA cherche sous plusieurs angles dans tous les accords, situe chaque avenant par rapport au texte qu'il
-  modifie, puis rédige une réponse détaillée : l'essentiel, la règle expliquée, des tableaux, ce que les avenants ont changé, un exemple.
+- **Mode Synthèse IA** : l'IA liste d'abord les informations nécessaires pour répondre (une règle, une grille, un taux…), les cherche une
+  par une dans tous les accords et écarte les passages sans rapport. S'il en manque, elle choisit d'autres accords d'après leur titre et leur
+  fiche. Elle répond ensuite : l'essentiel, l'explication, et selon la question un calcul, un tableau ou ce que les avenants ont changé.
+  - Si la réponse n'est écrite nulle part mais que les données suffisent, elle la déduit et le dit. Sinon, elle nomme ce qui manque.
+  - Les additions et multiplications de l'IA sont refaites par l'appli, et corrigées si besoin. Le choix des données reste à vérifier.
+  - Une question de suite (« et en juillet ? », « continue ») tient compte de la précédente. Pour un nouveau sujet, posez une question complète.
   - Sous la réponse, une frise montre tous les textes de la famille, du texte de base au dernier avenant. Elle est établie par
     l'appli, pas par l'IA. Touchez une référence [S1] pour lire le passage.
   - Si la réponse s'appuie sur une page mal lue par l'OCR, un encadré orange le dit et propose de voir ou de corriger la page.
