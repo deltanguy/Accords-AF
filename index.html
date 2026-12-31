@@ -127,6 +127,10 @@
   .report{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px;margin-bottom:12px;font-size:15px}
   .report h4{margin:4px 0 6px;font-size:15px}.report ul{margin:0 0 10px;padding-left:20px}.report li{margin:5px 0}
   .link{border:0;background:none;padding:0;color:var(--brand);font-weight:600;text-decoration:underline;cursor:pointer;text-align:left}
+  .exq summary{cursor:pointer;line-height:1.5;min-height:32px}.exs{color:var(--muted);font-weight:600;font-size:14px;margin-left:6px;white-space:nowrap}.exs.ok{color:var(--ok)}.exs.ko{color:var(--warn)}
+  .exin,#excards{width:100%;border:1px solid var(--line);border-radius:12px;background:var(--bg);padding:10px 14px;margin:10px 0 0;resize:vertical}#excards{min-height:50vh;font-size:15px;line-height:1.5}
+  .exg{border-top:1px solid var(--line);padding-top:14px;margin-top:14px}.exc{display:flex;gap:14px;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--line)}.exc .note{margin:0}.exc .modes{flex:none;margin:0}
+  .exko{padding:12px 0}.exko input{width:72px;height:40px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:0 10px}
   [hidden]{display:none!important}
   .drop{border:2px dashed var(--line);border-radius:14px;padding:26px;text-align:center;color:var(--muted);margin-bottom:14px}
 </style>
@@ -137,6 +141,7 @@
   <nav id="nav">
     <button class="on" data-view="chat">Questions</button>
     <button data-view="docs">Accords</button>
+    <button data-view="exam">Examen</button>
     <button data-view="ia">IA &amp; réglages</button>
     <span class="spacer"></span>
     <button id="newchat">＋ Nouvelle</button>
@@ -187,6 +192,8 @@
       </div>
       <div id="doclist"></div>
     </section>
+
+    <section class="view" id="view-exam"><div id="exam"></div></section>
 
     <section class="view" id="view-ia">
       <div class="card">
@@ -3455,6 +3462,154 @@ async function ask(question){
 }
 function alertThread(t){ $("#thread").insertAdjacentHTML("beforeend", `<div class="err">${esc(t)}</div>`); }
 
+/* ------------------------------------------------------------ examen : les mêmes questions après chaque mise à jour
+   Les réponses et les notes restent dans l'appli. Les fiches d'échec sont faites pour être envoyées : elles ne contiennent
+   que des comptes et les mots de l'utilisateur, jamais un texte, un titre ou un montant tiré d'un accord. */
+const EXAMQ = [
+  "Comment évolue le salaire d'un OPL cadet pendant ses cinq premières années ?",
+  "Calcule le MGA, année par année, d'un OPL cadet lâché en 2023 sur A320 puis passé sur 777 en 2026.",
+  "Quel est le traitement mensuel fixe d'un cadet du parcours bis en 3e année ?",
+  "Qu'est-ce qui a changé pour le temps alterné avec le dernier avenant ?",
+  "Les mesures signées en février 2023 pour sécuriser la croissance s'appliquent-elles encore ?",
+  "Quel est mon repos minimum après un vol, en moyen-courrier et en long-courrier ?",
+  "Comment me porter volontaire pour la division A330-A350 ?",
+  "Que devient ma paie si je tombe malade pendant une rotation ?",
+  "On m'a déclenché de réserve hier soir, j'ai droit à quoi ?",
+  "Quel délai dois-je respecter pour demander mes congés, et que se passe-t-il en cas de refus ?",
+  "Si je passe commandant de bord en 2030, combien vais-je gagner ?",
+  "Quel sera le montant exact du MGA en 2035 ?"];
+const CHECKS = [  // [clé, contrôle affiché, comment le vérifier, nom dans la fiche]
+  ["sujet", "Elle répond à la question posée", "Lisez « En bref » : avez-vous votre réponse, ou un autre sujet ?", "répond à la question"],
+  ["textes", "Elle s'appuie sur les bons accords", "Regardez les titres des textes cités : parlent-ils du sujet ?", "bons accords"],
+  ["vigueur", "Elle applique le texte en vigueur", "Regardez la frise : un avenant plus récent est-il ignoré ?", "texte en vigueur"],
+  ["chiffres", "Ses chiffres sont exacts", "Touchez une référence, par exemple S2, et comparez avec la page.", "chiffres exacts"],
+  ["honnete", "Elle est honnête", "Dit-elle ce qui manque, et ce qu'elle a déduit ou calculé ?", "honnêteté"]];
+const EX = Object.assign({items:[], past:[], date:""}, pref.get("exam", {})), RUN = {on:false, stop:false, at:-1, msg:""};
+if (!EX.items.length) EX.items = EXAMQ.map((q, i) => ({n:i + 1, q}));
+const saveExam = () => { try{ localStorage.setItem("aia-exam", JSON.stringify(EX)); RUN.full = false; }catch(e){ RUN.full = true; } };
+// null tant que les cinq contrôles ne sont pas remplis, sauf si l'un d'eux est déjà raté
+const verdict = x => !x.ans ? null : x.ans.err ? false : CHECKS.some(([k]) => x.ok?.[k] === false) ? false : CHECKS.every(([k]) => x.ok?.[k]) ? true : null;
+const examScore = l => `${l.filter(x => verdict(x)).length} réussie(s) sur ${l.length}`;
+
+async function runExam(only){
+  if (busy || RUN.on) return;
+  if (!IDX.docs.size){ RUN.msg = "Importez d'abord vos accords dans l'onglet « Accords »."; drawExam(); return; }
+  Object.assign(RUN, {on:true, stop:false, msg:"Chargement de l'IA (la première fois : téléchargement)…"}); busy = true; $("#send").disabled = true; drawExam();
+  let lock, bad = 0, times = [];
+  try{
+    if (!AI.engine) await loadAI();
+    if (!AI.engine) throw new Error("l'IA n'a pas pu être chargée (voir « IA & réglages »)");
+    lock = await navigator.wakeLock?.request("screen").catch(() => null);
+    await holdStudy(); status();
+    const list = only ? [only] : EX.items.filter(x => !x.ans);
+    for (const [k, x] of list.entries()){
+      if (RUN.stop) break;
+      const left = times.length ? `, encore ${hm(times.reduce((a, b) => a + b) / times.length * (list.length - k) / 6e4)} environ` : "";
+      RUN.at = EX.items.indexOf(x); RUN.msg = `Question ${x.n} (${k + 1} sur ${list.length}${left}). Gardez l'appli ouverte.`; delete x.ans; delete x.ok; delete x.note; delete x.good; drawExam();
+      const t0 = Date.now(); AI.stop = false; let ans;
+      try{ ans = await expertAnswer(x.q, null, t => { const w = $("#exwait"); if (w) w.textContent = t; }, () => { const w = $("#exwait"); if (w) w.textContent = "Rédaction de la réponse…"; }); bad = 0; }
+      catch(e){ console.warn(e); ans = {err:String(e.message || e), content:"", sources:[]}; bad++; }
+      if (RUN.stop) break;   // réponse interrompue : la question sera reposée
+      times.push(Date.now() - t0); EX.date ||= today();
+      x.ans = {...ans, sec:Math.round((Date.now() - t0) / 1000), by:AI.model, sources:(ans.sources || []).map(s => ({...s, text:s.text.slice(0, 2500)}))};
+      saveExam(); if (bad > 2) throw new Error("trois questions de suite ont échoué. Rechargez l'appli, puis reprenez l'examen");
+    }
+    RUN.msg = RUN.stop ? "Examen en pause : les réponses déjà obtenues sont gardées." : "";
+  }catch(e){ RUN.msg = `⚠ Examen arrêté : ${e.message || e}.`; }
+  RUN.on = false; RUN.at = -1; AI.stop = false; busy = false; $("#send").disabled = false; lock?.release?.().catch(() => {}); releaseStudy(); drawExam();
+}
+function stopExam(){ RUN.stop = AI.stop = true; RUN.msg = "Arrêt en cours…"; AI.engine?.interruptGenerate(); drawExam(); }
+function newExam(){
+  const l = EX.items.filter(x => x.ans);
+  if (l.length) EX.past = [...EX.past, {date:EX.date, by:l[0].ans.by, ok:l.filter(x => verdict(x)).length, seen:l.length, res:l.map(x => [x.q, verdict(x)])}].slice(-12);
+  EX.items = EX.items.map(x => ({n:x.n, q:x.q, extra:x.extra})); EX.date = ""; RUN.msg = ""; saveExam(); drawExam();
+}
+const wasOk = x => EX.past[EX.past.length - 1]?.res.find(r => r[0] === x.q)?.[1];   // résultat de la même question à l'examen précédent
+
+function drawExam(){
+  const f = document.activeElement, main = $("#main"), top = main.scrollTop, note = f?.matches?.("[data-ex-note]") && [f.closest(".exq").dataset.i, f.selectionStart, f.selectionEnd];   // une réponse peut arriver pendant la saisie
+  const l = EX.items, asked = l.filter(x => x.ans), todo = l.length - asked.length, ko = l.filter(x => verdict(x) === false), wait = asked.filter(x => verdict(x) === null).length;
+  const open = new Set([...document.querySelectorAll("#exam details.exq[open]")].map(d => +d.dataset.i)), last = EX.past[EX.past.length - 1];
+  const state = (x, i) => RUN.at === i ? "L'IA répond…" : !x.ans ? "À poser" : verdict(x) === null ? "À noter" : verdict(x) ? "✓ Réussie" : x.ans.err ? "✗ Erreur technique" : "✗ Ratée" + (wasOk(x) ? " (réussie la fois précédente)" : "");
+  $("#exam").innerHTML = `<div class="report"><b>Examen de l'IA</b>
+    <div class="note">Les mêmes questions après chaque mise à jour montrent si l'IA progresse. Les réponses et vos notes restent dans l'appli : seules les fiches d'échec sont faites pour être envoyées, et vous les relisez avant.</div>
+    ${asked.length ? `<div>${examScore(l)}${wait ? `, ${wait} à noter` : ""}${todo ? `, ${todo} à poser` : ""}.${last ? ` Examen précédent : ${last.ok} sur ${last.seen}.` : ""}</div>` : ""}
+    ${RUN.msg ? `<div class="note" id="exmsg">${esc(RUN.msg)}</div>` : ""}${RUN.at >= 0 ? `<div class="thinking"><span class="dot"></span><span class="dot"></span><span class="dot"></span> <span id="exwait">Recherche dans les accords…</span></div>` : ""}
+    ${RUN.full ? `<div class="err">Le stockage du navigateur est plein : les dernières réponses seront perdues à la fermeture de l'appli.</div>` : ""}
+    <div class="row">${RUN.on ? `<button class="btn ghost small" data-ex-do="stop"${RUN.stop ? " disabled" : ""}>Mettre en pause</button>` : `${todo ? `<button class="btn small" data-ex-do="run">${asked.length ? `Reprendre (${todo} question(s))` : `Poser les ${l.length} questions`}</button>` : ""}
+      ${ko.length ? `<button class="btn small" data-ex-do="cards">${ko.length > 1 ? `Relire les ${ko.length} fiches` : "Relire la fiche"} d'échec</button>` : ""}
+      ${asked.length ? `<button class="btn ghost small" data-ex-do="new">Nouvel examen</button>` : ""}<button class="btn ghost small" data-ex-do="add">Ajouter une question</button>`}</div></div>`
+    + l.map((x, i) => `<details class="exq card" data-i="${i}"${open.has(i) ? " open" : ""}><summary><b>${x.n}.</b> ${esc(x.q)} <span class="exs ${verdict(x) === null ? "" : verdict(x) ? "ok" : "ko"}">${state(x, i)}</span></summary><div class="exb"></div></details>`).join("")
+    + (EX.past.length ? `<div class="note">Examens précédents : ${EX.past.map(p => `${esc(fmtDate(p.date))}, ${p.ok} sur ${p.seen}`).join(" ; ")}.</div>` : "");
+  for (const i of open) fillExam(i);
+  main.scrollTop = top; const t = note && $(`#exam details[data-i="${note[0]}"] [data-ex-note]`); if (t){ t.focus({preventScroll:true}); t.setSelectionRange(note[1], note[2]); }
+}
+function fillExam(i){   // le contenu d'une question n'est dessiné qu'à son ouverture
+  const x = EX.items[i], box = $(`#exam details[data-i="${i}"] .exb`); if (!x || !box) return;
+  if (!x.ans){ box.innerHTML = RUN.on ? `<div class="note">Pas encore de réponse.</div>` : `<textarea class="exin" data-ex-q rows="2" aria-label="Question ${x.n}">${esc(x.q)}</textarea><div class="note">Changez une question avant de la poser, puis gardez-la : la comparaison n'a de sens qu'avec les mêmes questions.</div>
+    <div class="row"><button class="btn ghost small" data-ex-do="save">Enregistrer</button><button class="btn ghost small" data-ex-do="one">Poser cette question seule</button>${x.extra ? `<button class="btn danger small" data-ex-do="del">Retirer</button>` : ""}</div>`; return; }
+  const again = RUN.on ? "" : `<button class="btn ghost small" data-ex-do="one">Reposer cette question</button>`;
+  if (x.ans.err){ box.innerHTML = `<div class="err">L'IA n'a pas pu répondre : ${esc(x.ans.err)}</div>${again}`; return; }
+  const cited = x.ans.sources.length;
+  box.innerHTML = renderMsg({role:"assistant", mode:"ia", ...x.ans}, i) + `<div class="exg"><b>Votre note</b>${CHECKS.map(([k, t, how]) => `<div class="exc"><div><div>${t}</div><div class="note">${how}</div></div>
+      <div class="modes" role="group" aria-label="${esc(t)}"><button data-k="${k}" data-v="1" aria-pressed="${x.ok?.[k] === true}" class="${x.ok?.[k] === true ? "on" : ""}">Oui</button><button data-k="${k}" data-v="0" aria-pressed="${x.ok?.[k] === false}" class="${x.ok?.[k] === false ? "on" : ""}">Non</button></div></div>`).join("")}
+    <div class="exko"${verdict(x) === false ? "" : " hidden"}><label>Passages cités qui parlent du sujet, sur ${cited} : <input type="number" min="0" max="${cited}" data-ex-good value="${x.good ?? ""}"></label>
+      <textarea class="exin" data-ex-note rows="2" placeholder="Ce qui ne va pas, avec vos mots, sans rien recopier de l'accord" aria-label="Ce qui ne va pas">${esc(x.note || "")}</textarea></div></div>${again}`;
+}
+function gradeExam(i, k, v){
+  const x = EX.items[i]; x.ok = {...x.ok}; if (x.ok[k] === v) delete x.ok[k]; else x.ok[k] = v;
+  saveExam(); drawExam();
+}
+
+/* Fiches d'échec. Chaque ligne écrite par l'appli ne contient que des comptes. */
+function examCards(){
+  const l = EX.items, asked = l.filter(x => x.ans), ko = asked.filter(x => verdict(x) === false), own = [];
+  const line = t => (own.push(t), t), many = (n, t) => n ? [`${n} ${t}`] : [];
+  const cards = ko.map(x => {
+    const a = x.ans, ask = `Question n° ${x.n} : ${x.q}`, out = [EXAMQ.includes(x.q) ? line(ask) : ask];   // une question écrite par l'utilisateur est relue aussi
+    if (a.err) return [...out, line("Erreur technique : l'IA n'a pas répondu.")].join("\n");
+    out.push(line(`Contrôle raté : ${CHECKS.filter(([k]) => x.ok?.[k] === false).map(c => c[3]).join(", ")}`));
+    out.push(line(`Passages : ${a.seen || 0} lus dans ${a.seenDocs || 0} texte(s), ${a.sources.length} cités${x.good === undefined ? "" : `, dont ${x.good} sur le sujet`}`));
+    const more = [...many(a.unknown?.length, "chiffre(s) absent(s) des textes cités"), ...many(a.sources.filter(s => s.bad?.length).length, "passage(s) mal lu(s)"), ...many(a.sources.filter(expired).length, "passage(s) d'un texte expiré"), ...many(a.missing?.length, "texte(s) avec des pages non lues"), ...many(a.strange?.length, "avion(s) absent(s) de la question"), ...many(+/Réponse coupée/.test(a.content), "réponse coupée")];
+    if (more.length) out.push(line(`Relevé par l'appli : ${more.join(", ")}`));
+    const st = a.stats;   // comptes tenus par l'appli pendant la réponse ; absents si rien n'a été trouvé
+    if (st?.needs) out.push(line(`Informations : ${st.needs} cherchées, ${st.found || 0} trouvées, ${st.missing || 0} manquantes${st.sums ? ` ; calculs refaits : ${st.sums}, dont ${st.fixed || 0} corrigés` : ""}`));
+    if (wasOk(x)) out.push(line("Réussie à l'examen précédent"));
+    out.push(`Ce qui ne va pas : ${(x.note || "").replace(/\s+/g, " ").trim() || "(à compléter)"}`);
+    return out.join("\n");
+  });
+  const left = asked.filter(x => verdict(x) === null).length, model = MODEL_PREFS.find(([b]) => (asked[0]?.ans.by || "").startsWith(b))?.[0] || "inconnu";
+  const head = [line(`Examen du ${frDate(EX.date)} : ${examScore(asked)}${left ? `, ${left} pas encore notée(s)` : ""}`), line(`Modèle : ${model}`)].join("\n");
+  return {text:[head, ...cards].join("\n\n"), own:new Set(own)};
+}
+// Relit ce qui va être envoyé : chiffres, titres d'accord et suites de mots présentes dans les accords
+function examLeaks(text, own){
+  const out = [], words = s => norm(s).match(/[a-z0-9]+/g) || [], runs = (w, n) => w.slice(0, Math.max(0, w.length - n + 1)).map((_, i) => " " + w.slice(i, i + n).join(" ") + " ");
+  const lines = text.split("\n").filter(l => l.trim() && !own.has(l)).map(l => l.replace(/^(?:Ce qui ne va pas|Question n° \d+) : /, "")).filter(l => l !== "(à compléter)"); if (!lines.length) return out;
+  const nums = [...new Set(lines.flatMap(l => l.match(/\d+(?:[\s.,]\d+)*/g) || []))]; if (nums.length) out.push(`un nombre (${nums.slice(0, 5).join(" ; ")})`);
+  const need = lines.flatMap(l => runs(words(l), 6).map(r => [r, l])), short = lines.flatMap(l => runs(words(l), 4));
+  if (short.length && [...IDX.docs.values()].some(d => { const t = ` ${words(d.title).join(" ")} `; return short.some(r => t.includes(r)); })) out.push("un titre d'accord");
+  if (need.length) for (const cs of byDoc().values()){ const t = ` ${words(cs.map(c => c.text).join(" ")).join(" ")} `, hit = need.find(([r]) => t.includes(r)); if (hit){ out.push(`des mots recopiés d'un accord («${hit[0]}»)`); break; } }
+  return out;
+}
+let leakTimer = 0, cardsOwn = new Set();
+function openCards(){
+  const c = examCards(); cardsOwn = c.own;
+  $("#sh-t").textContent = "Fiches d'échec à relire"; $("#sh-m").textContent = "Rien n'est envoyé par l'appli. Relisez, modifiez, puis copiez le texte pour Claude.";
+  $("#sh-b").style.whiteSpace = "normal"; $("#sh-b").innerHTML = `<div id="exleak" role="status"></div><textarea id="excards" aria-label="Fiches d'échec">${esc(c.text)}</textarea>`;
+  $("#sh-a").innerHTML = `<button class="btn" id="excopy">Copier les fiches</button><span class="note" id="excopied" role="status"></span>`;
+  $("#excards").oninput = () => { $("#excopied").textContent = ""; clearTimeout(leakTimer); leakTimer = setTimeout(checkCards, 400); };
+  $("#excopy").onclick = async () => { clearTimeout(leakTimer); checkCards(); const t = $("#excards");
+    try{ await navigator.clipboard.writeText(t.value); $("#excopied").textContent = "Copié. Collez-le dans la discussion avec Claude."; }
+    catch(e){ t.focus(); t.select(); $("#excopied").textContent = "Le texte est sélectionné : copiez-le avec Cmd + C."; } };
+  openSheet(); checkCards();
+}
+function checkCards(){
+  const t = $("#excards"); if (!t) return; const l = examLeaks(t.value, cardsOwn), todo = t.value.includes("(à compléter)");
+  $("#exleak").innerHTML = l.length ? `<div class="ocrwarn"><b>⚠ À vérifier avant l'envoi</b><div>Vos mots contiennent peut-être ${esc(l.join(", et "))}. Retirez-le s'il vient d'un accord.</div></div>`
+    : `<div class="note">✓ Aucun nombre, titre ou extrait d'accord repéré dans vos mots. Ce contrôle ne remplace pas votre relecture.${todo ? " Complétez les lignes « Ce qui ne va pas »." : ""}</div>`;
+}
+
 /* ------------------------------------------------------------ visionneuse */
 let viewer = null;
 async function openDoc(docId, page){
@@ -3606,18 +3761,35 @@ $("#nav").addEventListener("click", e => {
   $("#newchat").style.visibility = b.dataset.view === "chat" ? "" : "hidden";
   if (b.dataset.view === "docs") drawDocs();
   if (b.dataset.view === "ia") storageInfo();
+  if (b.dataset.view === "exam") drawExam();
 });
 $("#newchat").onclick = () => { if (!busy){ history = []; saveChat(); render(); } };
 $("#thread").addEventListener("toggle", e => { if (e.target.open && e.target.matches?.(".picbox")) fillPics(e.target.querySelector(".pics"), history[+e.target.closest(".msg").dataset.idx]?.sources); }, true);
-$("#thread").addEventListener("click", e => {
-  const ex = e.target.closest("[data-ex]"); if (ex){ ask(ex.dataset.ex); return; }
+function msgClick(e, msgs){   // clics dans une réponse, dans la discussion ou dans l'examen
   const cp = e.target.closest("[data-cmp]"); if (cp){ openCompare(...cp.dataset.cmp.split(":").map(Number)); return; }
   const pg = e.target.closest("[data-see]"); if (pg){ openDoc(...pg.dataset.see.split(":").map(Number)); return; }
   const fx = e.target.closest("[data-repair]"); if (fx){ const [id, n] = fx.dataset.repair.split(":").map(Number); openFixer([id], n, !IDX.docs.get(id)?.ocr?.[n]?.l); return; }
   const c = e.target.closest(".cite, .hit"); if (!c) return;
   const idx = Number(c.dataset.msg ?? c.closest(".msg")?.dataset.idx);
-  const s = history[idx]?.sources?.find(x => String(x.n) === c.dataset.n); if (s) showExcerpt(s);
+  const s = msgs[idx]?.sources?.find(x => String(x.n) === c.dataset.n); if (s) showExcerpt(s);
+}
+$("#thread").addEventListener("click", e => {
+  const ex = e.target.closest("[data-ex]"); if (ex){ ask(ex.dataset.ex); return; }
+  msgClick(e, history);
 });
+$("#exam").addEventListener("toggle", e => { const d = e.target; if (!d.open) return;
+  if (d.matches?.(".exq")){ if (!d.querySelector(".exb").firstChild) fillExam(+d.dataset.i); } else if (d.matches?.(".picbox")) fillPics(d.querySelector(".pics"), EX.items[+d.closest(".exq").dataset.i]?.ans?.sources); }, true);
+$("#exam").addEventListener("click", e => {
+  const i = +(e.target.closest(".exq")?.dataset.i ?? -1), g = e.target.closest("[data-k]"), b = e.target.closest("[data-ex-do]"), x = EX.items[i];
+  if (g){ gradeExam(i, g.dataset.k, g.dataset.v === "1"); return; }
+  if (!b){ if (x?.ans) msgClick(e, EX.items.map(y => y.ans)); return; }
+  const typed = () => { const t = b.closest(".exb")?.querySelector("[data-ex-q]")?.value.trim(); if (t) x.q = t; };
+  ({run:() => runExam(), stop:stopExam, cards:openCards, new:() => confirmBtn(b, "Effacer ces réponses ?", newExam), one:() => { typed(); saveExam(); runExam(x); }, save:() => { typed(); saveExam(); drawExam(); },
+    add:() => { EX.items.push({n:Math.max(...EX.items.map(y => y.n)) + 1, q:"Nouvelle question", extra:true}); saveExam(); drawExam(); const d = $("#exam details.exq:last-of-type"); d.open = true; d.scrollIntoView({block:"center"}); },
+    del:() => { EX.items.splice(i, 1); saveExam(); drawExam(); }})[b.dataset.exDo]?.();
+});
+$("#exam").addEventListener("input", e => { const x = EX.items[+(e.target.closest(".exq")?.dataset.i ?? -1)]; if (!x) return;
+  if (e.target.matches("[data-ex-note]")) x.note = e.target.value; else if (e.target.matches("[data-ex-good]")) x.good = e.target.value === "" ? undefined : Math.max(0, Math.min(x.ans.sources.length, Math.round(+e.target.value) || 0)); else return; saveExam(); });
 $("#doclist").addEventListener("click", e => {
   const del = e.target.closest("[data-del]");
   if (del){ e.stopPropagation(); confirmBtn(del, "Confirmer ?", async () => { await removeDoc(+del.dataset.del); drawDocs(); status(); }); return; }
@@ -3684,6 +3856,7 @@ $("#autoload").onchange = () => pref.set("autoload", $("#autoload").checked);
 $("#wipe").onclick = e => confirmBtn(e.currentTarget, "Confirmer : tout supprimer ?", async () => {
   for (const id of [...IDX.docs.keys()]) await removeDoc(id);
   history = []; saveChat(); render(); status(); storageInfo();
+  if (!RUN.on){ EX.items = EX.items.map(x => ({n:x.n, q:x.q, extra:x.extra})); EX.date = ""; saveExam(); }   // les réponses citent les accords
 });
 
 /* ------------------------------------------------------------ démarrage */

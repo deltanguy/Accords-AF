@@ -94,6 +94,11 @@ Elle est gratuite, sans abonnement, et n'a jamais besoin d'être réinstallée.
   - **Lecture intégrale (longue)** : tous les textes, partie par partie, pour des fiches plus fines. Elle peut durer de nombreuses heures.
   Les deux se mettent en pause, reprennent où elles s'étaient arrêtées et ne refont que ce qui a changé. Dans tous les cas, chaque question
   est cherchée dans le texte complet de tous les accords, avec ou sans fiche.
+- **Onglet Examen** : l'IA répond à la suite à 12 questions, toujours les mêmes, pour voir si une mise à jour la fait progresser.
+  - **Poser les 12 questions** peut prendre longtemps. L'examen se met en pause et reprend, même après fermeture de l'appli.
+  - Ouvrez chaque question et notez la réponse avec cinq contrôles. Une réponse est réussie si les cinq sont bons.
+  - **Relire les fiches d'échec** prépare un texte pour Claude : question, contrôle raté, nombre de passages et vos mots. Il ne contient aucune réponse,
+    aucun extrait, titre ou montant d'accord. L'appli signale un nombre ou une phrase d'accord dans vos mots, mais n'envoie rien : relisez, puis copiez.
 
 ## Limites à connaître
 
